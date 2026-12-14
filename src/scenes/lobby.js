@@ -8,6 +8,7 @@ import {
   renderLiveSceneBg, drawHd2dPanel, drawHd2dDivider, drawHd2dMenuRow,
 } from '../core/hd2d-ui.js';
 import { drawText } from '../core/text.js';
+import { flushInputs } from '../core/input.js';
 import { TitleScene } from './title.js';
 import { NetClient, defaultServerUrl } from '../net/client.js';
 import { NetGameController } from '../net/session.js';
@@ -24,13 +25,24 @@ export class LobbyScene {
     this.client = null;
     this.created = null;
     this._digitHandler = null;
+    this._clientUnsubs = [];
   }
 
   get items() { return ['创建房间', '加入房间', '返回标题']; }
 
   exit() {
     this._unhookDigits();
+    this._clearClientListeners();
+    if (this.client) {
+      this.client.close();
+      this.client = null;
+    }
     this.game.uiOverlay?.hide();
+  }
+
+  _clearClientListeners() {
+    for (const unsub of this._clientUnsubs) unsub();
+    this._clientUnsubs = [];
   }
 
   _hookDigits() {
@@ -47,41 +59,57 @@ export class LobbyScene {
   }
 
   _unhookDigits() {
-    if (this._digitHandler) window.removeEventListener('keydown', this._digitHandler);
+    if (this._digitHandler) window.removeEventListener?.('keydown', this._digitHandler);
     this._digitHandler = null;
   }
 
   _connect(asHost) {
     this.error = '';
+    this._clearClientListeners();
+    if (this.client) {
+      this.client.close();
+      this.client = null;
+    }
     const client = new NetClient(defaultServerUrl());
     this.client = client;
-    client.on('created', (m) => {
-      this.roomCode = m.code;
-      this.created = m;
-      this.phase = 'wait';
-    });
-    client.on('peer-joined', (m) => this._startGame(m));
-    client.on('joined', (m) => this._startGame(m));
-    client.on('error', (m) => {
-      this.error = m.msg || '加入失败';
-      this.phase = 'menu';
-      client.close();
-      this.client = null;
-    });
-    client.on('socket-error', () => {
-      this.error = '无法连接服务器';
-      this.phase = 'menu';
-      this.client = null;
-    });
-    client.connect();
-    client.on('open', () => {
+    this._clientUnsubs.push(
+      client.on('created', (m) => {
+        this.roomCode = m.code;
+        this.created = m;
+        this.phase = 'wait';
+      }),
+      client.on('peer-joined', (m) => this._startGame(m)),
+      client.on('joined', (m) => this._startGame(m)),
+      client.on('error', (m) => {
+        this.error = m.msg || '加入失败';
+        this.phase = 'menu';
+        this._clearClientListeners();
+        client.close();
+        if (this.client === client) this.client = null;
+      }),
+      client.on('socket-error', () => {
+        this.error = '无法连接服务器';
+        this.phase = 'menu';
+        this._clearClientListeners();
+        client.close();
+        if (this.client === client) this.client = null;
+      }),
+    );
+    const offOpen = client.on('open', () => {
+      offOpen();
       if (asHost) client.createRoom();
       else client.joinRoom(this.code);
     });
+    this._clientUnsubs.push(offOpen);
+    client.connect();
   }
 
   _startGame(welcome) {
-    const controller = new NetGameController(this.game, this.client, welcome || this.created);
+    // 移交连接控制权前先退订全部大厅监听器并置空 this.client，防止 exit() 误关闭或重连时残留回调
+    this._clearClientListeners();
+    const client = this.client;
+    this.client = null;
+    const controller = new NetGameController(this.game, client, welcome || this.created);
     controller.activate();
   }
 
@@ -108,6 +136,7 @@ export class LobbyScene {
   }
 
   _cancelToMenu() {
+    this._clearClientListeners();
     if (this.client) { this.client.close(); this.client = null; }
     this._unhookDigits();
     this.phase = 'menu';
@@ -141,7 +170,7 @@ export class LobbyScene {
         this._cancelToMenu();
       }
     }
-    input.postUpdate();
+    flushInputs(this.game);
   }
 
   _buildOverlayHtml(T) {

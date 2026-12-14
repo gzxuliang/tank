@@ -44,7 +44,9 @@ export class UiOverlay {
     }
     window.addEventListener('resize', this._syncScale);
     this._syncScale();
-    this.hide();
+    // 首次初始化显式归零隐藏，避免触发 hide() 的早退
+    this.el.classList.remove('active');
+    this.el.style.display = 'none';
   }
 
   _syncScale() {
@@ -57,12 +59,16 @@ export class UiOverlay {
   // 按 themeId + key 指纹差异刷新 DOM，避免 60fps 重建导致闪烁或输入框失焦
   show(themeId, key, htmlOrFn, bindFn) {
     if (!this.enabled || !this._root) return false;
-    this.isActive = true;
-    this.el.style.display = 'block';
-    this.el.classList.add('active');
-    this._syncScale();
-
     const fp = `${themeId}|${key}`;
+    if (this.isActive && this._fingerprint === fp) return false;
+
+    if (!this.isActive) {
+      this.isActive = true;
+      this.el.style.display = 'block';
+      this.el.classList.add('active');
+      this._syncScale();
+    }
+
     if (this._fingerprint === fp) return false;
     this._fingerprint = fp;
 
@@ -80,6 +86,7 @@ export class UiOverlay {
   }
 
   hide() {
+    if (!this.isActive) return;
     this.isActive = false;
     this._fingerprint = null;
     if (!this.enabled || !this.el) return;

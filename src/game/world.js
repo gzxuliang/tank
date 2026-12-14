@@ -7,6 +7,7 @@ import {
   DIR_DX, DIR_DY,
 } from '../core/const.js';
 import { getAtmosphere } from '../core/atmosphere.js';
+import { drawGlowSprite, getRayBeam, getStaticAtmosOverlay } from '../core/hd2d-ui.js';
 import { TileMap } from './tilemap.js';
 import { Player } from './player.js';
 import { Enemy } from './enemy.js';
@@ -45,6 +46,12 @@ export class World {
     this.mode = game.mode || '1p';
     this.playerCount = this.mode === '1p' ? 1 : 2;
     this.nextId = 1;              // 实体自增 id（联网快照对应用）
+    // 命数按人独立（FC 原版规则）
+    this.lives = [];
+    for (let i = 0; i < this.playerCount; i++) {
+      const saved = this.game.lives && this.game.lives[i];
+      this.lives.push(saved != null ? Math.max(0, saved) : 3);
+    }
     this.players = [];
     for (let i = 0; i < this.playerCount; i++) {
       const sp = SPAWNS[i];
@@ -53,13 +60,12 @@ export class World {
       // 跨关保留升级等级（仿原版）
       p.level = (this.game.playerLevels && this.game.playerLevels[i]) || 0;
       p._applyLevel();
+      // 0 命已阵亡队友跨关保持阵亡态，不凭空复活
+      if (this.lives[i] <= 0) {
+        p.alive = false;
+        p.spawnTimer = 0;
+      }
       this.players.push(p);
-    }
-    // 命数按人独立（FC 原版规则）
-    this.lives = [];
-    for (let i = 0; i < this.playerCount; i++) {
-      const saved = this.game.lives && this.game.lives[i];
-      this.lives.push(saved != null ? saved : 3);
     }
     this.respawnTimers = this.players.map(() => 0);
 
@@ -109,12 +115,14 @@ export class World {
   // ---- 主更新 ----
   // inputs：与 players 对齐的输入数组（单人传 [input]，双人传 [input1, input2]）
   update(inputs) {
-    // 敌人位置历史（延迟补偿用）：按服务端帧号记录，保留约 2 秒
-    const hf = this.game.engine.frame;
-    this.enemyHistory[hf % this.enemyHistory.length] = {
-      hf,
-      enemies: this.enemies.map((e) => ({ id: e.id, x: e.x, y: e.y })),
-    };
+    // 敌人位置历史（延迟补偿用）：仅联机权威服务端模式记录，单机跳过每帧数组分配
+    if (this.externalPlayerControl) {
+      const hf = this.game.engine.frame;
+      this.enemyHistory[hf % this.enemyHistory.length] = {
+        hf,
+        enemies: this.enemies.map((e) => ({ id: e.id, x: e.x, y: e.y })),
+      };
+    }
 
     // 结算/结束状态：仅更新视觉残留
     if (this.state !== 'playing') {
@@ -130,13 +138,17 @@ export class World {
         for (const e of this.enemies) e.frozen = false;
       }
     }
-    // 铁锹计时（最后闪烁预警）
+    // 铁锹计时（仅在闪烁相位翻转帧调用 fortify，避免最后 3 秒每帧触发全图重建）
     if (this.shovelTimer > 0) {
+      const prevPhase = (this.shovelTimer >> 4) & 1;
       this.shovelTimer--;
       if (this.shovelTimer === 0) {
         this.tilemap.fortify(false, (tx, ty) => this._fortifyCellOccupied(tx, ty));
       } else if (this.shovelTimer < SHOVEL_BLINK_TIME) {
-        this.tilemap.fortify((this.shovelTimer >> 4) % 2 === 0, (tx, ty) => this._fortifyCellOccupied(tx, ty));
+        const nextPhase = (this.shovelTimer >> 4) & 1;
+        if (nextPhase !== prevPhase || this.shovelTimer === SHOVEL_BLINK_TIME - 1) {
+          this.tilemap.fortify(nextPhase === 0, (tx, ty) => this._fortifyCellOccupied(tx, ty));
+        }
       }
     }
     // 被坦克压住而暂缓的围墙格子：坦克开走后补回
@@ -157,14 +169,10 @@ export class World {
           const sx = sp.tx * TILE, sy = sp.ty * TILE;
           const onSpawn = (t) =>
             t.alive && sx < t.x + t.w && sx + 16 > t.x && sy < t.y + t.h && sy + 16 > t.y;
-          // 出生点被敌坦占用：直接压杀（仿 FC 原版），否则重生玩家会与其重叠卡死
+          // 出生点被敌坦占用：走 enemyHit 压杀（保留闪光红坦掉道具与击毁统计）
           for (const e of this.enemies) {
             if (!onSpawn(e)) continue;
-            e.alive = false;
-            const c = e.center();
-            this.explosions.push(new Explosion(c.x, c.y, true));
-            this.fxEvents.push({ k: 'ex', x: c.x, y: c.y, big: true });
-            this.audio.explodeBig();
+            this.enemyHit(e, { owner: p }, e.hp);
           }
           // 另一名玩家占着出生点则稍后重试
           if (this.players.some(onSpawn)) {
@@ -201,9 +209,9 @@ export class World {
 
     this._updateFx();
 
-    // 过关判定：出击队列清空、场上无敌、至少一人存活
-    if (this.spawnQueue.length === 0 && this.enemies.length === 0 &&
-        this.players.some((p) => p.alive)) {
+    // 过关判定：必须仍处于 playing（防止同帧基地被毁后误判过关）
+    if (this.state === 'playing' && this.spawnQueue.length === 0 &&
+        this.enemies.length === 0 && this.players.some((p) => p.alive)) {
       this.state = 'clear';
       this.stateTimer = 120;
       this.audio.victory();
@@ -286,16 +294,35 @@ export class World {
     this.particles.burst(m.x, m.y, { count: 4, colors: ['#fff8d0', '#ffd870', '#ffb040'], speed: 0.9, life: 7 });
   }
 
-  // 对向子弹互相抵消
+  // 对向子弹互相抵消：使用 (prevX, prevY)->(x, y) 扫掠区间相交，防止高速子弹穿透
   _cancelOpposingBullets() {
+    const sweepInterval = (p0, v, thr) => {
+      if (Math.abs(v) < 1e-6) return Math.abs(p0) < thr ? [0, 1] : null;
+      const t1 = (-thr - p0) / v;
+      const t2 = (thr - p0) / v;
+      const lo = Math.max(0, Math.min(t1, t2));
+      const hi = Math.min(1, Math.max(t1, t2));
+      return lo <= hi ? [lo, hi] : null;
+    };
     const pb = this.bullets.filter((b) => b.alive && b.isPlayerBullet);
     const eb = this.bullets.filter((b) => b.alive && !b.isPlayerBullet);
     for (const a of pb) {
+      const ax0 = a.prevX ?? a.x, ay0 = a.prevY ?? a.y;
       for (const b of eb) {
         if (!b.alive) continue;
-        if (Math.abs(a.x - b.x) < 4 && Math.abs(a.y - b.y) < 4) {
+        const bx0 = b.prevX ?? b.x, by0 = b.prevY ?? b.y;
+        const thr = Math.max(4, (a.size + b.size) / 2);
+        const ix = sweepInterval(ax0 - bx0, (a.x - ax0) - (b.x - bx0), thr);
+        if (!ix) continue;
+        const iy = sweepInterval(ay0 - by0, (a.y - ay0) - (b.y - by0), thr);
+        if (!iy) continue;
+        const lo = Math.max(ix[0], iy[0]);
+        const hi = Math.min(ix[1], iy[1]);
+        if (lo <= hi) {
           a.alive = false; b.alive = false;
-          const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
+          const tHit = (lo + hi) / 2;
+          const mx = ((ax0 + (a.x - ax0) * tHit) + (bx0 + (b.x - bx0) * tHit)) / 2;
+          const my = ((ay0 + (a.y - ay0) * tHit) + (by0 + (b.y - by0) * tHit)) / 2;
           if (a.big) {
             // 导弹与敌弹相撞同样引爆
             this.shellBlast({ x: mx, y: my, power: Math.max(a.power, b.power), owner: a.owner });
@@ -320,7 +347,7 @@ export class World {
 
   // 导弹爆炸：3×3 砖墙粉碎 + 半径内敌坦溅射（2 点伤害），威力远超普通子弹
   // 基地不在范围判定内（防友军导弹误炸老家直接判负）；钢墙只有三星火力才破
-  shellBlast(bullet) {
+  shellBlast(bullet, directTarget = null) {
     bullet.alive = false;
     const cx = bullet.x, cy = bullet.y;
     const tm = this.tilemap;
@@ -336,10 +363,10 @@ export class World {
         }
       }
     }
-    // 半径内敌坦溅射（直击的敌方已被 bullet._collide 先行结算）
+    // 半径内敌坦溅射（排除直击目标，避免同帧二段伤害直接秒杀 4 血重装坦）
     const radius = 28;
     for (const e of this.enemies) {
-      if (!e.alive || e.spawnTimer > 0) continue;
+      if (e === directTarget || !e.alive || e.spawnTimer > 0) continue;
       const ex = e.x + e.w / 2, ey = e.y + e.h / 2;
       if ((ex - cx) * (ex - cx) + (ey - cy) * (ey - cy) > radius * radius) continue;
       this.enemyHit(e, bullet, 2);
@@ -398,7 +425,7 @@ export class World {
     const i = p.slot;
     const c = p.center();
     p.die(this);
-    this.lives[i]--;
+    this.lives[i] = Math.max(0, this.lives[i] - 1);
     this.explosions.push(new Explosion(c.x, c.y, true));
     this.fxEvents.push({ k: 'ex', x: c.x, y: c.y, big: true });
     this.particles.burst(c.x, c.y, { count: 18 });
@@ -454,11 +481,8 @@ export class World {
     this.game.addScore(POWERUP_SCORE);
     this.floatTexts.push(new FloatText(p.x + 8, p.y, '+' + POWERUP_SCORE, '#f8c820'));
     this.fxEvents.push({ k: 'ft', x: p.x + 8, y: p.y, text: '+' + POWERUP_SCORE, color: '#f8c820' });
-    // 拾取时额外飘出效果名称，一眼认出吃到了什么
-    const [label, labelColor] = POWERUP_LABEL[p.type];
-    this.floatTexts.push(new FloatText(p.x + 8, p.y - 8, label, labelColor));
-    this.fxEvents.push({ k: 'ft', x: p.x + 8, y: p.y - 8, text: label, color: labelColor });
     this.audio.powerupPick();
+    let [label, labelColor] = POWERUP_LABEL[p.type];
     switch (p.type) {
       case 'star':
         player.upgrade();
@@ -495,10 +519,20 @@ export class World {
         for (const e of this.enemies) e.frozen = true;
         this.audio.freeze();
         break;
-      case 'mushroom':
-        player.becomeGiant(this);
+      case 'mushroom': {
+        if (!player.becomeGiant(this)) {
+          // 窄道空间不足或已是巨型：转为给予护盾 + 额外加分与明确反馈
+          player.giveShield();
+          this.game.addScore(POWERUP_SCORE);
+          label = '护盾+500';
+          labelColor = '#68d8f0';
+        }
         break;
+      }
     }
+    // 拾取时额外飘出效果名称，一眼认出吃到了什么
+    this.floatTexts.push(new FloatText(p.x + 8, p.y - 8, label, labelColor));
+    this.fxEvents.push({ k: 'ft', x: p.x + 8, y: p.y - 8, text: label, color: labelColor });
   }
 
   // 巨型坦克撞碎身下压着的砖墙（联机经地形快照同步，音效走音频事件）
@@ -542,7 +576,7 @@ export class World {
     }
   }
 
-  // 主角暖色点光源 + 车灯前照光锥（双人/联机同步照亮所有存活玩家坦克）
+  // 主角暖色点光源 + 车灯前照光锥（复用 64×64 预烘焙光晕贴图）
   _renderPlayerLights(ctx, atm) {
     ctx.save();
     ctx.globalCompositeOperation = 'lighter';
@@ -550,28 +584,18 @@ export class World {
       if (!pl.alive || pl.spawnTimer > 0) continue;
       const cx = FIELD_X + pl.x + pl.w / 2;
       const cy = FIELD_Y + pl.y + pl.h / 2;
-      const r = atm.auraRadius;
-      const pg = ctx.createRadialGradient(cx, cy, 1, cx, cy, r);
-      pg.addColorStop(0, `rgba(255, 222, 146, ${atm.auraAlpha})`);
-      pg.addColorStop(1, 'rgba(255, 170, 70, 0)');
-      ctx.fillStyle = pg;
-      ctx.fillRect(cx - r, cy - r, r * 2, r * 2);
+      drawGlowSprite(ctx, 'aura', cx, cy, atm.auraRadius, atm.auraAlpha);
 
       // 朝向车灯前照光锥
       const dist = pl.w * 0.85;
       const hx = cx + DIR_DX[pl.dir] * dist;
       const hy = cy + DIR_DY[pl.dir] * dist;
-      const hr = atm.headlightRadius;
-      const hg = ctx.createRadialGradient(hx, hy, 1, hx, hy, hr);
-      hg.addColorStop(0, `rgba(255, 236, 178, ${atm.headlightAlpha})`);
-      hg.addColorStop(1, 'rgba(255, 200, 110, 0)');
-      ctx.fillStyle = hg;
-      ctx.fillRect(hx - hr, hy - hr, hr * 2, hr * 2);
+      drawGlowSprite(ctx, 'headlight', hx, hy, atm.headlightRadius, atm.headlightAlpha);
     }
     ctx.restore();
   }
 
-  // 加色自发光辉光：基地圣火、子弹/导弹光晕、爆炸火光、道具微光
+  // 加色自发光辉光：基地圣火、子弹/导弹光晕、爆炸火光、道具微光（复用 64×64 预烘焙贴图）
   _renderEmissiveGlow(ctx, atm, frame) {
     ctx.save();
     ctx.globalCompositeOperation = 'lighter';
@@ -581,12 +605,7 @@ export class World {
       const bx = b.x + b.w / 2;
       const by = b.y + b.h / 2;
       const pulse = 0.85 + 0.15 * Math.sin(frame * 0.08);
-      const br = 20;
-      const bg = ctx.createRadialGradient(bx, by, 1, bx, by, br);
-      bg.addColorStop(0, `rgba(255, 206, 98, ${(atm.baseGlowAlpha * pulse).toFixed(2)})`);
-      bg.addColorStop(1, 'rgba(255, 120, 30, 0)');
-      ctx.fillStyle = bg;
-      ctx.fillRect(bx - br, by - br, br * 2, br * 2);
+      drawGlowSprite(ctx, 'baseGlow', bx, by, 20, atm.baseGlowAlpha * pulse);
     }
 
     for (const p of this.powerups) {
@@ -594,23 +613,14 @@ export class World {
       const px = FIELD_X + p.x + 8;
       const py = FIELD_Y + p.y + 8;
       const pr = 11 + Math.sin(frame * 0.12) * 1.5;
-      const pg = ctx.createRadialGradient(px, py, 0, px, py, pr);
-      pg.addColorStop(0, 'rgba(255, 240, 168, 0.28)');
-      pg.addColorStop(1, 'rgba(255, 195, 75, 0)');
-      ctx.fillStyle = pg;
-      ctx.fillRect(px - pr, py - pr, pr * 2, pr * 2);
+      drawGlowSprite(ctx, 'powerup', px, py, pr, 0.28);
     }
 
     for (const b of this.bullets) {
       if (!b.alive) continue;
       const bx = FIELD_X + b.x;
       const by = FIELD_Y + b.y;
-      const br = b.big ? 15 : 9;
-      const bg = ctx.createRadialGradient(bx, by, 0, bx, by, br);
-      bg.addColorStop(0, b.big ? 'rgba(255, 215, 145, 0.72)' : 'rgba(255, 240, 175, 0.56)');
-      bg.addColorStop(1, 'rgba(255, 130, 30, 0)');
-      ctx.fillStyle = bg;
-      ctx.fillRect(bx - br, by - br, br * 2, br * 2);
+      drawGlowSprite(ctx, b.big ? 'missile' : 'bullet', bx, by, b.big ? 15 : 9, b.big ? 0.72 : 0.56);
     }
 
     for (const ex of this.explosions) {
@@ -620,41 +630,28 @@ export class World {
     ctx.restore();
   }
 
-  // HD-2D 氛围后处理：环境微罩 + 斜向体积光束 + 确定性漂浮微尘/萤火虫/火星 + 柔和暗角（零 blur）
+  // HD-2D 氛围后处理：体积光束 + 确定性漂浮微尘 + 预烘焙静态（环境微罩/泛晕/暗角，零 blur）
   _renderAtmosphereOverlay(ctx, atm, frame) {
     const t = frame / 60;
 
-    // 1. 氛围环境微罩
-    if (atm.ambient) {
-      ctx.fillStyle = atm.ambient;
-      ctx.fillRect(FIELD_X, FIELD_Y, FIELD_SIZE, FIELD_SIZE);
-    }
-
-    // 2. 斜向体积光束（God Rays）
+    // 1. 斜向体积光束（预烘焙贴图）
+    const beam = getRayBeam(atm, true);
     ctx.save();
     ctx.globalCompositeOperation = 'lighter';
     for (let i = 0; i < 3; i++) {
       const ox = FIELD_X + ((i * 74 + t * 3.5) % (FIELD_SIZE + 60)) - 40;
-      const gr = ctx.createLinearGradient(ox, FIELD_Y, ox + 40, FIELD_Y + 100);
-      gr.addColorStop(0, atm.ray);
-      gr.addColorStop(1, atm.rayEnd);
-      ctx.fillStyle = gr;
-      ctx.beginPath();
-      ctx.moveTo(ox, FIELD_Y);
-      ctx.lineTo(ox + 24, FIELD_Y);
-      ctx.lineTo(ox + 134, FIELD_Y + FIELD_SIZE);
-      ctx.lineTo(ox + 110, FIELD_Y + FIELD_SIZE);
-      ctx.closePath();
-      ctx.fill();
+      ctx.drawImage(beam, ox, FIELD_Y, beam._lw, FIELD_SIZE);
     }
 
-    // 3. 漂浮微尘 / 月夜萤火虫 / 炽红火星（仅依赖帧号与固定下标哈希，绝不触碰 this.rand）
+    // 2. 漂浮微尘 / 月夜萤火虫 / 炽红火星（双取模防止长时间运行后负数取模掉出画布）
     for (let i = 0; i < 24; i++) {
       const h1 = ((i * 73 + 19) % 97) / 97;
       const h2 = ((i * 137 + 41) % 89) / 89;
       const sp = 0.35 + ((i * 29) % 17) / 20;
-      const x = FIELD_X + ((h1 * FIELD_SIZE + t * 5 * sp) % FIELD_SIZE);
-      const y = FIELD_Y + ((h2 * FIELD_SIZE - t * 3.5 * sp + Math.sin(t * 1.4 + i) * 3 + FIELD_SIZE) % FIELD_SIZE);
+      const rawX = h1 * FIELD_SIZE + t * 5 * sp;
+      const rawY = h2 * FIELD_SIZE - t * 3.5 * sp + Math.sin(t * 1.4 + i) * 3;
+      const x = FIELD_X + ((rawX % FIELD_SIZE) + FIELD_SIZE) % FIELD_SIZE;
+      const y = FIELD_Y + ((rawY % FIELD_SIZE) + FIELD_SIZE) % FIELD_SIZE;
       const al = Math.max(0.12, 0.34 + 0.38 * Math.sin(t * 2.2 + i));
       ctx.fillStyle = `rgba(${atm.dust}, ${al.toFixed(2)})`;
       ctx.fillRect(Math.round(x), Math.round(y), 1, 1);
@@ -665,24 +662,8 @@ export class World {
     }
     ctx.restore();
 
-    // 4. 定向夕照/月光泛晕 + 柔和镜头暗角（保持全图 100% 锐利无模糊）
-    const sg = atm.sunGlow;
-    const sx = FIELD_X + FIELD_SIZE * sg.xRatio;
-    const sy = FIELD_Y + FIELD_SIZE * sg.yRatio;
-    const sr = FIELD_SIZE * sg.radiusRatio;
-    const sunGrad = ctx.createRadialGradient(sx, sy, 2, sx, sy, sr);
-    sunGrad.addColorStop(0, sg.color0);
-    sunGrad.addColorStop(1, sg.color1);
-    ctx.fillStyle = sunGrad;
-    ctx.fillRect(FIELD_X, FIELD_Y, FIELD_SIZE, FIELD_SIZE);
-
-    const cx = FIELD_X + FIELD_SIZE / 2;
-    const cy = FIELD_Y + FIELD_SIZE / 2;
-    const vig = ctx.createRadialGradient(cx, cy, FIELD_SIZE * 0.36, cx, cy, FIELD_SIZE * 0.76);
-    vig.addColorStop(0, 'rgba(0, 0, 0, 0)');
-    vig.addColorStop(1, atm.vignetteEdge);
-    ctx.fillStyle = vig;
-    ctx.fillRect(FIELD_X, FIELD_Y, FIELD_SIZE, FIELD_SIZE);
+    // 3. 预烘焙静态环境微罩 + 定向泛晕 + 柔和镜头暗角
+    ctx.drawImage(getStaticAtmosOverlay(atm, true), FIELD_X, FIELD_Y, FIELD_SIZE, FIELD_SIZE);
   }
 
   render(ctx) {

@@ -1116,5 +1116,247 @@ console.log('— 4 套界面风格（UI Overlay）—');
   frames(2);
 }
 
+// ---- 第一+二批卡顿根因与核心玩法 Bug 回归 ----
+console.log('— 卡顿根因与核心玩法 Bug 回归 —');
+{
+  const { Input, NetInput, KEYMAP_P1 } = await import('../src/core/input.js');
+  const { UiOverlay } = await import('../src/core/ui-overlay.js');
+  const { AudioMan } = await import('../src/core/audio.js');
+  const { TileMap } = await import('../src/game/tilemap.js');
+  const { World } = await import('../src/game/world.js');
+  const { Enemy } = await import('../src/game/enemy.js');
+  const { Bullet } = await import('../src/game/bullet.js');
+  const { ParticleSystem, MAX_PARTICLES } = await import('../src/fx/particles.js');
+  const { T, SHOVEL_BLINK_TIME } = await import('../src/core/const.js');
+
+  // 1. 方向按键栈与 blur 清理
+  const inp = new Input(KEYMAP_P1);
+  key('ArrowUp', true);
+  check('方向栈：单按上方向为 0', inp.dirHeld() === 0);
+  key('ArrowLeft', true);
+  check('方向栈：按住上再按左优先响应最后按下的左(3)', inp.dirHeld() === 3);
+  key('ArrowLeft', false);
+  check('方向栈：松开左后回退到未松开的上(0)', inp.dirHeld() === 0);
+  for (const fn of listeners.blur || []) fn();
+  check('blur 事件同时清空按住状态、按下沿与方向栈',
+    inp.dirHeld() === -1 && !inp.pressed('fire') && inp.dirStack.length === 0);
+
+  const netIn = new NetInput();
+  netIn.applyRemote({ up: true }, { up: true });
+  netIn.applyRemote({ up: true, left: true }, { left: true });
+  check('NetInput 方向栈支持后按优先与松开回退', netIn.dirHeld() === 3);
+  netIn.applyRemote({ up: true }, {});
+  check('NetInput 松开左后回退到上', netIn.dirHeld() === 0);
+
+  // 2. UiOverlay 状态早退与防重复写入
+  let domWrites = 0;
+  let styleDisplayReads = 0;
+  const mkNode = () => ({
+    style: {},
+    className: '',
+    textContent: '',
+    classList: {
+      set: new Set(),
+      add(c) { this.set.add(c); domWrites++; },
+      remove(c) { this.set.delete(c); domWrites++; },
+    },
+    children: [],
+    appendChild(ch) { this.children.push(ch); },
+    querySelector() { return null; },
+    get innerHTML() { return this._html || ''; },
+    set innerHTML(v) { this._html = v; domWrites++; },
+  });
+  const elMock = mkNode();
+  const wrapMock = { get clientWidth() { styleDisplayReads++; return 768; } };
+  const origCreateEl = global.document.createElement;
+  global.document.createElement = () => mkNode();
+  try {
+    const ov = new UiOverlay(elMock, wrapMock);
+    const writesAfterInit = domWrites;
+    ov.hide();
+    check('UiOverlay.hide() 闲置状态下零 DOM 写入', domWrites === writesAfterInit);
+    const firstShow = ov.show('parchment', 'k1', '<div>A</div>');
+    const writesAfterShow = domWrites;
+    const readsAfterShow = styleDisplayReads;
+    const dupShow = ov.show('parchment', 'k1', '<div>A</div>');
+    check('UiOverlay.show() 同指纹不重建 DOM 且不触发重排读取',
+      firstShow === true && dupShow === false && domWrites === writesAfterShow && styleDisplayReads === readsAfterShow);
+  } finally {
+    global.document.createElement = origCreateEl;
+  }
+
+  // 3. 铁锹不重复置 dirty 与闪烁仅在翻转帧调用 fortify
+  const tm = new TileMap();
+  tm._dirty = false;
+  tm.fortify(true);
+  check('TileMap.fortify 状态变化时置 _dirty', tm._dirty === true);
+  tm._dirty = false;
+  tm.fortify(true);
+  check('TileMap.fortify 幂等调用不重复置 _dirty', tm._dirty === false);
+
+  const gShovel = Object.create(game);
+  gShovel.mode = '1p'; gShovel.lives = [3, 3]; gShovel.playerLevels = [0, 0]; gShovel.score = 0;
+  const wShovel = new World(gShovel, 0);
+  wShovel.spawnTimer = 99999;
+  wShovel.tilemap.fortify(true);
+  wShovel.shovelTimer = SHOVEL_BLINK_TIME;
+  let fortifyCalls = 0;
+  const origFortify = wShovel.tilemap.fortify.bind(wShovel.tilemap);
+  wShovel.tilemap.fortify = (...args) => { fortifyCalls++; return origFortify(...args); };
+  const idleIn = new NetInput();
+  for (let i = 0; i < 40; i++) { wShovel.update([idleIn]); idleIn.postUpdate(); }
+  check('铁锹最后 3 秒 40 帧内仅在翻转帧触发 fortify（非每帧重绘）', fortifyCalls <= 4);
+
+  // 4. 0 命队友跨关不复活 & 扣命不负
+  const gDead = Object.create(game);
+  gDead.mode = '2p'; gDead.lives = [2, 0]; gDead.playerLevels = [0, 0]; gDead.score = 0;
+  const wDead = new World(gDead, 0);
+  check('0 命队友跨关保持阵亡态不凭空复活', wDead.players[0].alive === true && wDead.players[1].alive === false);
+  wDead.lives[1] = 0;
+  wDead.players[1].alive = true;
+  wDead.players[1].shieldTimer = 0;
+  wDead.playerHit({ owner: { isPlayer: false }, x: 0, y: 0 }, wDead.players[1]);
+  check('playerHit 扣命下限为 0 不变负数', wDead.lives[1] === 0);
+
+  // 5. 基地被毁与最后敌坦同帧消灭不得判过关
+  const gSame = Object.create(game);
+  gSame.mode = '1p'; gSame.lives = [3, 3]; gSame.playerLevels = [0, 0]; gSame.score = 0;
+  const wSame = new World(gSame, 0);
+  wSame.spawnQueue = [];
+  wSame.players[0].spawnTimer = 0;
+  const lastEnemy = new Enemy(64, 64, 'basic', false, Math.random);
+  lastEnemy.spawnTimer = 0;
+  wSame.enemies = [lastEnemy];
+  // 模拟同帧：敌方子弹击毁基地，同时玩家子弹消灭最后敌坦
+  const eb = new Bullet({ isPlayer: false, dir: 2, bulletSpeed: 2, bulletPower: 1, giant: false, muzzle: () => ({ x: 12 * 8 + 4, y: 24 * 8 - 1 }) });
+  const pb = new Bullet({ isPlayer: true, slot: 0, dir: 0, bulletSpeed: 2, bulletPower: 1, giant: false, muzzle: () => ({ x: 68, y: 80 }) });
+  wSame.bullets = [eb, pb];
+  wSame.update([idleIn]);
+  check('基地被毁与最后敌坦同帧消灭保持 over 判负而不误判过关', wSame.state === 'over' && wSame.overReason === 'base');
+
+  // 6. 高速对向子弹扫掠拦截
+  const gSweep = Object.create(game);
+  gSweep.mode = '1p'; gSweep.lives = [3, 3]; gSweep.playerLevels = [0, 0]; gSweep.score = 0;
+  const wSweep = new World(gSweep, 0);
+  wSweep.tilemap.cells.fill(0); wSweep.tilemap.brickMask.fill(0);
+  wSweep.enemies = []; wSweep.spawnQueue = []; wSweep.spawnTimer = 99999;
+  const fastP = new Bullet({ isPlayer: true, slot: 0, dir: 1, bulletSpeed: 4, bulletPower: 1, giant: false, muzzle: () => ({ x: 97, y: 80 }) });
+  const fastE = new Bullet({ isPlayer: false, dir: 3, bulletSpeed: 4, bulletPower: 1, giant: false, muzzle: () => ({ x: 103, y: 80 }) });
+  wSweep.bullets = [fastP, fastE];
+  wSweep.update([idleIn]);
+  check('高速对向子弹扫掠区间检测成功抵消不穿透', !fastP.alive && !fastE.alive && wSweep.bullets.length === 0);
+
+  // 7. 冰面死亡复活不自动滑行
+  wSweep.players[0].slideTimer = 8;
+  wSweep.players[0].die(wSweep);
+  check('Player.die 清零 slideTimer', wSweep.players[0].slideTimer === 0);
+  wSweep.players[0].slideTimer = 8;
+  wSweep.players[0].respawn(48, 192);
+  check('Player.respawn 清零 slideTimer', wSweep.players[0].slideTimer === 0);
+
+  // 8. 已是巨型吃蘑菇返回 false 并给予护盾+加分补偿
+  wSweep.players[0].spawnTimer = 0;
+  wSweep.players[0].shieldTimer = 0;
+  wSweep.players[0].x = 64; wSweep.players[0].y = 64;
+  check('首次吃蘑菇 becomeGiant 返回 true', wSweep.players[0].becomeGiant(wSweep) === true);
+  wSweep.players[0].shieldTimer = 0;
+  const scoreBefore2ndMush = gSweep.score;
+  wSweep._applyPowerup({ type: 'mushroom', x: 64, y: 64 }, wSweep.players[0]);
+  check('已是巨型再吃蘑菇补偿护盾与额外加分而非飘变大',
+    wSweep.players[0].shieldTimer > 0 && gSweep.score === scoreBefore2ndMush + 1000 &&
+    !wSweep.floatTexts.some((f) => f.text === '变大!'));
+
+  // 9. 导弹直击 4 血重装坦不触发二段溅射秒杀
+  const gArmor = Object.create(game);
+  gArmor.mode = '1p'; gArmor.lives = [3, 3]; gArmor.playerLevels = [0, 0]; gArmor.score = 0;
+  const wArmor = new World(gArmor, 0);
+  wArmor.tilemap.cells.fill(0); wArmor.tilemap.brickMask.fill(0);
+  wArmor.spawnQueue = []; wArmor.spawnTimer = 99999;
+  const armorE = new Enemy(100, 100, 'armor', false, Math.random);
+  armorE.spawnTimer = 0; armorE.frozen = true;
+  wArmor.enemies = [armorE];
+  wArmor.players[0].giant = true; wArmor.players[0]._applyGiantState();
+  wArmor.players[0].x = 100; wArmor.players[0].y = 140; wArmor.players[0].dir = 0;
+  wArmor.players[0].spawnTimer = 0;
+  const missile = new Bullet(wArmor.players[0]);
+  missile.x = 108; missile.y = 120;
+  wArmor.bullets = [missile];
+  for (let i = 0; i < 6; i++) wArmor.update([idleIn]);
+  check('导弹直击 4 血重装坦仅扣 2 血不叠加溅射秒杀', armorE.alive && armorE.hp === 2);
+
+  // 10. 出生点压杀闪光红坦触发道具掉落
+  const gDrop = Object.create(game);
+  gDrop.mode = '1p'; gDrop.lives = [3, 3]; gDrop.playerLevels = [0, 0]; gDrop.score = 0;
+  const wDrop = new World(gDrop, 0);
+  wDrop.spawnTimer = 99999;
+  const dp = wDrop.players[0];
+  dp.shieldTimer = 0; dp.spawnTimer = 0;
+  const flashE = new Enemy(dp.x, dp.y, 'basic', true, wDrop.rand);
+  flashE.spawnTimer = 0; flashE.frozen = true;
+  wDrop.enemies = [flashE];
+  wDrop.playerHit({ owner: { isPlayer: false }, x: 0, y: 0 }, dp);
+  for (let i = 0; i < 80; i++) wDrop.update([idleIn]);
+  check('出生点压杀闪光红坦保留道具掉落与击毁统计',
+    wDrop.powerups.length === 1 && wDrop.killStats[0].basic === 1);
+
+  // 11. randomEmptySpot 检查完整 2×2 不嵌水/墙
+  const tmSpot = new TileMap();
+  tmSpot.cells.fill(T.WATER);
+  tmSpot.cells[tmSpot.idx(5, 5)] = T.EMPTY;
+  // 只有 (10, 10)..(11, 11) 是完整 2×2 空地
+  for (let dy = 0; dy <= 1; dy++) for (let dx = 0; dx <= 1; dx++) tmSpot.cells[tmSpot.idx(10 + dx, 10 + dy)] = T.EMPTY;
+  const spot = tmSpot.randomEmptySpot(() => 0.1);
+  // 若随机 60 次未踩到则 fallback；验证若命中空地时一定是完整 2×2 或 fallback
+  const stx = spot.x / 8, sty = spot.y / 8;
+  const spotOk = (stx === 6 && sty === 12) || (
+    tmSpot.cellAt(stx, sty) === T.EMPTY && tmSpot.cellAt(stx + 1, sty) === T.EMPTY &&
+    tmSpot.cellAt(stx, sty + 1) === T.EMPTY && tmSpot.cellAt(stx + 1, sty + 1) === T.EMPTY
+  );
+  check('TileMap.randomEmptySpot 校验完整 2×2 空地不嵌水墙', spotOk);
+
+  // 12. Tank.render 全状态零 ctx.filter & ParticleSystem 上限 & AudioMan 静音/停音 & Engine 负 dt
+  let tankUsedFilter = false;
+  const tankCtx = new Proxy(game.engine.bctx, {
+    set(t, k, v) { if (k === 'filter') tankUsedFilter = true; t[k] = v; return true; },
+  });
+  dp.hitFlash = 4; dp.render(tankCtx, game.assets, 1);
+  dp.hitFlash = 0; dp.stunTimer = 4; dp.render(tankCtx, game.assets, 2);
+  dp.stunTimer = 0; dp.frozen = true; dp.render(tankCtx, game.assets, 3);
+  check('Tank.render 全状态（白闪/定身/冻结）零 ctx.filter', !tankUsedFilter);
+
+  const ps = new ParticleSystem();
+  for (let i = 0; i < 30; i++) ps.burst(50, 50, { count: 20 });
+  check('ParticleSystem 粒子数量受上限保护', ps.list.length <= MAX_PARTICLES);
+  ps.list.forEach((p) => { p.life = 1; });
+  ps.update();
+  check('ParticleSystem swap-and-pop 正常回收全部死亡粒子', ps.list.length === 0);
+
+  const au = new AudioMan();
+  au.toggleMute();
+  au.ensure();
+  check('AudioMan.ensure() 尊重已设置的 muted=true', au.master.gain.value === 0);
+  au.toggleMute();
+  let stoppedCount = 0;
+  const origOsc = global.window.AudioContext;
+  au.ctx.createOscillator = () => ({
+    type: '', frequency: param(),
+    connect: (n) => n, start: noop,
+    stop: () => { stoppedCount++; },
+    disconnect: noop,
+  });
+  au.startBgm('title');
+  const activeBeforeStop = au._bgmNodes.size;
+  au.stopBgm();
+  check('AudioMan.stopBgm() 立即停止并清理全部已调度 BGM 节点',
+    activeBeforeStop > 0 && stoppedCount >= activeBeforeStop && au._bgmNodes.size === 0);
+
+  const { TitleScene } = await import('../src/scenes/title.js');
+  game.engine.hitstop = 5;
+  game.engine.changeScene(new TitleScene(game));
+  game.engine._loop(now - 50); // 模拟负 dt
+  frames(2);
+  check('Engine 负 dt 不冻帧且切换场景时清零 hitstop', game.engine.hitstop === 0);
+}
+
 console.log(`\n结果：${pass} 通过，${fail} 失败`);
 process.exit(fail ? 1 : 0);

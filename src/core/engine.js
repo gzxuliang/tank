@@ -3,20 +3,14 @@ import { LOGICAL_W, LOGICAL_H, SCALE } from './const.js';
 
 export class Engine {
   constructor(canvas) {
-    // 渲染层：768×672 高清画布，逻辑坐标经变换放大 3 倍（抗锯齿）
-    this.buffer = document.createElement('canvas');
-    this.buffer.width = LOGICAL_W * SCALE;
-    this.buffer.height = LOGICAL_H * SCALE;
-    this.bctx = this.buffer.getContext('2d');
-    this.bctx.imageSmoothingEnabled = true;
-    this.bctx.imageSmoothingQuality = 'high';
-
-    // 显示层：与渲染层同尺寸，1:1 上屏
+    // 直接在主显示画布上分层绘制：场景层通过 setTransform(SCALE) 映射 256×224，文字层 1:1 高清直出
     this.canvas = canvas;
     canvas.width = LOGICAL_W * SCALE;
     canvas.height = LOGICAL_H * SCALE;
     this.ctx = canvas.getContext('2d');
-    this.ctx.imageSmoothingEnabled = true;
+    // 默认关闭图像平滑，避免像素精灵绘制时高频翻转状态
+    this.ctx.imageSmoothingEnabled = false;
+    this.bctx = this.ctx;
 
     this.scene = null;          // 当前场景
     this.nextScene = null;      // 待切换场景
@@ -72,6 +66,9 @@ export class Engine {
     if (!this.last) this.last = now;
     let dt = now - this.last;
     this.last = now;
+    if (dt < 0) dt = 0; // 防御混用定时器时间戳产生的负 dt
+    // 59.94Hz/微抖动对齐到固定步长，避免周期性 0-tick / 2-tick 微顿挫
+    if (Math.abs(dt - this.STEP) <= 0.5) dt = this.STEP;
     if (dt > 250) dt = 250; // 切后台回来不追帧
     this.acc += dt;
 
@@ -95,6 +92,7 @@ export class Engine {
   _tick() {
     if (this.nextScene) {
       if (this.scene && this.scene.exit) this.scene.exit();
+      this.hitstop = 0; // 切换场景时重置顿帧残留
       this.scene = this.nextScene;
       this.nextScene = null;
       if (this.scene.enter) this.scene.enter();
@@ -110,12 +108,15 @@ export class Engine {
   }
 
   _render() {
-    // 每帧重置为逻辑坐标变换（场景内全部用 256×224 逻辑坐标作画）
+    this.ctx.setTransform(1, 0, 0, 1, 0, 0);
+    this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
+    // 场景逻辑坐标层（256×224 放大 SCALE 倍，直接绘制到显示层省去全图二次拷贝）
+    this.bctx.save();
     this.bctx.setTransform(SCALE, 0, 0, SCALE, 0, 0);
     if (this.scene && this.scene.render) this.scene.render(this.bctx);
-    // 1:1 上屏（渲染层已是显示分辨率）
-    this.ctx.drawImage(this.buffer, 0, 0);
+    this.bctx.restore();
     // 高清文字层（HUD/菜单中文用系统字体，避免缩放模糊）
+    this.ctx.setTransform(1, 0, 0, 1, 0, 0);
     if (this.scene && this.scene.renderText) this.scene.renderText(this.ctx);
   }
 }

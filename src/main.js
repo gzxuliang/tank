@@ -141,17 +141,34 @@ const game = {
 document.body?.setAttribute?.('data-atmosphere', game.atmosphere);
 document.body?.setAttribute?.('data-ui-theme', game.uiTheme);
 
-// 浏览器策略：首次按键后才能创建 AudioContext
-window.addEventListener('keydown', () => audio.ensure(), { once: true });
+// 浏览器策略：首次按键或鼠标点击后才能创建 AudioContext；解锁后若在标题画面则补启 BGM
+let audioUnlocked = false;
+const unlockAudio = () => {
+  if (audioUnlocked) return;
+  audioUnlocked = true;
+  audio.ensure();
+  if (engine.scene instanceof TitleScene && !audio.muted && !audio.bgmName) {
+    audio.startBgm('title');
+  }
+};
+window.addEventListener('keydown', unlockAudio, { once: true });
+window.addEventListener('pointerdown', unlockAudio, { once: true });
 
 // 全局快捷键：M 静音 · T 循环切换光影氛围（输入用户名时不触发）
 window.addEventListener('keydown', (e) => {
-  if (e.code === 'KeyM') { audio.ensure(); audio.toggleMute(); }
-  if (e.code === 'KeyT' && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey) {
-    const activeTag = document.activeElement?.tagName;
-    if (engine.scene?.editing || activeTag === 'INPUT' || activeTag === 'TEXTAREA' || document.activeElement?.isContentEditable) {
-      return;
+  const activeTag = document.activeElement?.tagName;
+  const isTextFocused = engine.scene?.editing || activeTag === 'INPUT' ||
+    activeTag === 'TEXTAREA' || document.activeElement?.isContentEditable;
+  if (e.code === 'KeyM' && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey) {
+    if (isTextFocused) return;
+    audio.ensure();
+    audio.toggleMute();
+    if (engine.scene instanceof TitleScene && !audio.muted && !audio.bgmName) {
+      audio.startBgm('title');
     }
+  }
+  if (e.code === 'KeyT' && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey) {
+    if (isTextFocused) return;
     e.preventDefault?.();
     game.cycleAtmosphere(1);
   }

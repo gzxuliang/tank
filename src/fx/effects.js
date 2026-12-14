@@ -1,6 +1,7 @@
 // 爆炸动画 + 屏幕震动管理
 import { FIELD_X, FIELD_Y } from '../core/const.js';
 import { blit } from '../core/assets.js';
+import { drawGlowSprite } from '../core/hd2d-ui.js';
 
 export class Explosion {
   constructor(x, y, big) {
@@ -27,7 +28,7 @@ export class Explosion {
     }
   }
 
-  // HD-2D 爆炸加色火光辉光（在 globalCompositeOperation='lighter' 下调用，无 blur）
+  // HD-2D 爆炸加色火光辉光（在 globalCompositeOperation='lighter' 下调用，复用预烘焙贴图无 blur）
   renderGlow(ctx) {
     const total = this.big ? 20 : 12;
     const p = Math.min(1, this.frame / total);
@@ -35,12 +36,7 @@ export class Explosion {
     const r = (this.big ? 28 : 14) * (0.45 + p * 0.85);
     const cx = FIELD_X + this.x;
     const cy = FIELD_Y + this.y;
-    const gr = ctx.createRadialGradient(cx, cy, 0, cx, cy, r);
-    gr.addColorStop(0, `rgba(255, 250, 212, ${(alpha * 0.72).toFixed(2)})`);
-    gr.addColorStop(0.42, `rgba(255, 160, 52, ${(alpha * 0.55).toFixed(2)})`);
-    gr.addColorStop(1, 'rgba(255, 55, 10, 0)');
-    ctx.fillStyle = gr;
-    ctx.fillRect(cx - r, cy - r, r * 2, r * 2);
+    drawGlowSprite(ctx, 'explosion', cx, cy, r, alpha * 0.72);
   }
 }
 

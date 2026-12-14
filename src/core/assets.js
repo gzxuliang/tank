@@ -69,10 +69,13 @@ function makeCanvas(lw, lh, fn, smooth = false) {
 
 // 按精灵的逻辑尺寸贴图（关闭平滑保证像素粒粒分明、不糊边）
 export function blit(ctx, img, x, y) {
-  const prev = ctx.imageSmoothingEnabled;
-  ctx.imageSmoothingEnabled = false;
-  ctx.drawImage(img, x, y, img._lw, img._lh);
-  ctx.imageSmoothingEnabled = prev;
+  if (ctx.imageSmoothingEnabled) {
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(img, x, y, img._lw, img._lh);
+    ctx.imageSmoothingEnabled = true;
+  } else {
+    ctx.drawImage(img, x, y, img._lw, img._lh);
+  }
 }
 
 // 创建离屏缓存图层（返回 [画布, 逻辑坐标上下文]），用于静态层预渲染

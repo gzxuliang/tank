@@ -115,6 +115,12 @@ export class RealtimeGameService {
     seat.connected = false;
     seat.disconnectedAt = this.now();
     seat.queue.length = 0;
+    // 未开局前房主离开：立即关闭房间，杜绝僵尸房间占用房间码并卡死加入者
+    if (!room.match && seat.index === 0) {
+      this._broadcast(room, { t: 'error', msg: '房主已离开，房间已关闭' });
+      this._closeRoom(room.code);
+      return;
+    }
     this._broadcast(room, { t: 'seat-status', slot: seat.index, connected: false, graceMs: this.reconnectMs });
   }
 
@@ -166,6 +172,9 @@ export class RealtimeGameService {
     if (message.protocol !== PROTOCOL_VERSION) return send(socket, { t: 'error', msg: '客户端与服务器版本不一致，请刷新页面并重启服务器' });
     const room = this.rooms.get(String(message.code || ''));
     if (!room) return send(socket, { t: 'error', msg: '房间不存在' });
+    if (!room.match && !room.seats[0]?.connected) {
+      return send(socket, { t: 'error', msg: '房主已离线，房间已关闭' });
+    }
     const seat = room.seats.find((candidate) => candidate.index > 0 && !candidate.connected && !candidate.expired);
     if (!seat || room.match) return send(socket, { t: 'error', msg: '房间已满' });
     this._bind(socket, room, seat);

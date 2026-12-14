@@ -9,6 +9,7 @@ import {
 } from '../core/hd2d-ui.js';
 import { drawText } from '../core/text.js';
 import { blit } from '../core/assets.js';
+import { flushInputs } from '../core/input.js';
 import { IntroScene } from './intro.js';
 import { LobbyScene } from './lobby.js';
 import { RankScene } from './rank.js';
@@ -98,7 +99,7 @@ export class TitleScene {
     if (input.pressed('start') || input.pressed('fire')) {
       this._activate(this.menuIndex);
     }
-    input.postUpdate();
+    flushInputs(this.game);
   }
 
   _buildOverlayHtml(themeId) {
@@ -205,7 +206,7 @@ export class TitleScene {
               <span>玩家：${name}</span><span>最高分：${hi}</span><span>${art} / ${atm}</span>
             </div>
             ${noticeHtml}
-            <button type="button" class="w-btn cta${act(0)}" data-idx="0" style="padding:12px 16px;font-size:16px"><span>▶ 单人开始游戏</span><span>第 ${this.startStage} 关</span></button>
+            <button type="button" class="w-btn cta${act(0)}" data-idx="0" style="padding:12px 16px;font-size:16px"><span>▶ 单人开始游戏</span><span>第 1 关</span></button>
             <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
               <button type="button" class="w-btn${act(1)}" data-idx="1"><span>本地双人</span><span>2P</span></button>
               <button type="button" class="w-btn${act(2)}" data-idx="2"><span>联网对战</span><span>联机</span></button>

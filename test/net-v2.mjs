@@ -497,6 +497,7 @@ console.log('— 排行榜存储 —');
     && !store.submit({ name: 'x', score: -1, stage: 1, mode: '1p' }).ok
     && !store.submit({ name: 'x', score: 1.5, stage: 1, mode: '1p' }).ok
     && !store.submit({ name: 'x', score: 10, stage: 1, mode: 'coop' }).ok);
+  await store.flush();
   const reload = new LeaderboardStore(lbFile);
   reload.load();
   check('成绩持久化到文件并可重载', reload.list().length === 2 && reload.list()[0].name === '阿伟');
@@ -643,6 +644,218 @@ console.log('— 真实 Node 服务器协议 —');
   }
   check('真实服务器集成测试无异常', !error);
   if (error) console.error(error);
+}
+
+console.log('— 第一+二批联机修复回归 —');
+{
+  // 1. 未开局房主离开立即关闭房间，且房主离线拒绝加入
+  const registry = new GameRegistry().register(tankGameDefinition);
+  const service = new RealtimeGameService(registry);
+  const host = makeSocket();
+  const guest = makeSocket();
+  service.attach(host);
+  service.attach(guest);
+  service.handleMessage(host, { t: 'create', protocol: PROTOCOL_VERSION, game: 'tank' });
+  const created = lastMessage(host, 'created');
+  service.handleClose(host);
+  check('未开局房主断开后立即关闭房间', !service.rooms.has(created.code));
+  service.handleMessage(guest, { t: 'join', protocol: PROTOCOL_VERSION, code: created.code });
+  check('房主离线关闭后客机加入返回明确错误', lastMessage(guest, 'error')?.t === 'error');
+
+  // 2. 第 10 关通关独立走 victory 收口（不误入 over），且失败重开重置 score
+  const h2 = makeSocket();
+  const g2 = makeSocket();
+  service.attach(h2);
+  service.attach(g2);
+  service.handleMessage(h2, { t: 'create', protocol: PROTOCOL_VERSION, game: 'tank' });
+  const c2 = lastMessage(h2, 'created');
+  service.handleMessage(g2, { t: 'join', protocol: PROTOCOL_VERSION, code: c2.code });
+  const j2 = lastMessage(g2, 'joined');
+  const readyAll = (match) => {
+    service.handleMessage(h2, { t: 'command', epoch: c2.epoch, command: 'ready', phaseId: match.phaseId });
+    service.handleMessage(g2, { t: 'command', epoch: j2.epoch, command: 'ready', phaseId: match.phaseId });
+    service.tick();
+  };
+  const room2 = service.rooms.get(c2.code);
+  readyAll(room2.match);
+  room2.match.stageIndex = 9; // 第 10 关
+  room2.match.score = 8800;
+  room2.match.world.spawnQueue = [];
+  room2.match.world.state = 'clear';
+  room2.match.world.stateTimer = 0;
+  service.tick();
+  check('第 10 关通关先进入 tally 阶段', room2.match.phase === 'tally');
+  readyAll(room2.match);
+  check('第 10 关结算确认后独立进入 victory 收口（不误入 over）', room2.match.phase === 'victory');
+  readyAll(room2.match);
+  check('victory 双方确认再战后重置第 1 关并清零分数',
+    room2.match.phase === 'intro' && room2.match.stageIndex === 0 && room2.match.score === 0);
+
+  // 失败重开重置分数防刷榜
+  readyAll(room2.match);
+  room2.match.score = 5400;
+  room2.match._setPhase('over');
+  readyAll(room2.match);
+  check('失败重开 _restartStage 重置分数为 0', room2.match.phase === 'playing' && room2.match.score === 0);
+
+  // 3. 房主离线超时被移除：解除暂停并转交暂停权；剩余玩家若已全灭触发 over
+  let clock3 = 10_000;
+  const srv3 = new RealtimeGameService(registry, { now: () => clock3, reconnectMs: 30_000 });
+  const h3 = makeSocket();
+  const g3 = makeSocket();
+  srv3.attach(h3); srv3.attach(g3);
+  srv3.handleMessage(h3, { t: 'create', protocol: PROTOCOL_VERSION, game: 'tank' });
+  const c3 = lastMessage(h3, 'created');
+  srv3.handleMessage(g3, { t: 'join', protocol: PROTOCOL_VERSION, code: c3.code });
+  const j3 = lastMessage(g3, 'joined');
+  srv3.handleMessage(h3, { t: 'command', epoch: c3.epoch, command: 'ready', phaseId: 1 });
+  srv3.handleMessage(g3, { t: 'command', epoch: j3.epoch, command: 'ready', phaseId: 1 });
+  srv3.tick();
+  const m3 = srv3.rooms.get(c3.code).match;
+  srv3.handleMessage(h3, { t: 'command', epoch: c3.epoch, command: 'pause' });
+  srv3.tick();
+  check('房主可正常暂停对局', m3.paused === true && m3.pauseOwner === 0);
+  srv3.handleClose(h3);
+  clock3 += 30_001;
+  srv3.tick();
+  const pauseFalseMsg = g3.messages.filter((m) => m.t === 'pause').pop();
+  const ownerMsg = lastMessage(g3, 'pause-owner');
+  check('房主离线超时自动解除暂停并广播 pause=false，移交暂停权给 P2',
+    m3.paused === false && pauseFalseMsg?.ps === false && m3.pauseOwner === 1 && ownerMsg?.slot === 1);
+  srv3.handleMessage(g3, { t: 'command', epoch: j3.epoch, command: 'pause' });
+  srv3.tick();
+  check('P2 获得暂停权后可正常暂停对局', m3.paused === true);
+
+  // 4. 插值单调递增不倒退 + 预测子弹不复活 + 道具 tm 同步 + 同 phaseId 不重复提交
+  const clientGame = makeGame();
+  const handlers4 = new Map();
+  const mockClient4 = {
+    url: 'ws://127.0.0.1:8000/ws',
+    on(type, fn) {
+      let set = handlers4.get(type);
+      if (!set) { set = new Set(); handlers4.set(type, set); }
+      set.add(fn);
+      return () => set.delete(fn);
+    },
+    emit(type, msg) { for (const fn of handlers4.get(type) || []) fn(msg); },
+    sendInputs: noop,
+    command: () => true,
+    close: noop,
+  };
+  const ctrl4 = new NetGameController(clientGame, mockClient4, { code: '1234', slot: 0, token: 'tk', epoch: 1 });
+  ctrl4.phaseId = 5;
+  check('同 phaseId 首次允许记账提交', ctrl4.hasSubmittedScoreForPhase() === false);
+  ctrl4.markScoreSubmittedForPhase();
+  check('同 phaseId 重连不再重复提交榜单', ctrl4.hasSubmittedScoreForPhase() === true);
+  ctrl4.phaseId = 6;
+  check('新 phaseId 正常允许提交', ctrl4.hasSubmittedScoreForPhase() === false);
+
+  const scene4 = { world: new World(clientGame, 0), stageIndex: 0, paused: false };
+  scene4.world.externalPlayerControl = true;
+  const session4 = new NetGameSession(clientGame, scene4, ctrl4);
+  for (let hf = 1; hf <= 20; hf++) {
+    pushSnapshot(scene4.world, serializeWorld(scene4.world, { hf }), 0);
+  }
+  session4.interpDelay = 4;
+  session4._interpolate(scene4.world);
+  const rf1 = session4.renderFrame;
+  session4.interpDelay = 10; // 模拟抖动突然增大
+  session4._interpolate(scene4.world);
+  const rf2 = session4.renderFrame;
+  check('网络抖动使 interpDelay 增大时 renderFrame 单调不倒退', rf2 >= rf1);
+
+  // 预测子弹提前碰撞销毁后匹配快照不复活
+  const retiredBullet = {
+    id: -12,
+    alive: true,
+    localPredicted: true,
+    ownerId: scene4.world.players[0].id,
+    clientFireSeq: 12,
+    clientFireEpoch: 1,
+  };
+  session4._retirePredictedBullet(retiredBullet);
+  const snapWithRetired = {
+    ...serializeWorld(scene4.world, { hf: 25 }),
+    sf: 25,
+    epoch: 1,
+    ack: 0,
+    bu: [{
+      id: 777, x: 50, y: 50, dir: 0, spd: 4, pow: 1, isP: true, big: 0,
+      own: scene4.world.players[0].id, fs: 12, fe: 1,
+    }],
+    pu: [{ id: 888, x: 32, y: 32, type: 'star', tm: 120 }],
+  };
+  mockClient4.emit('snap', snapWithRetired);
+  check('本地提前碰撞销毁的预测子弹匹配到快照后不复活',
+    !scene4.world.bullets.some((b) => b.id === 777));
+  check('pu 快照同步剩余计时 tm 用于客户端闪烁预警',
+    scene4.world.powerups[0]?.timer === 120);
+  // 5. LobbyScene 开局退订全部监听器 + 近距复活直接 snap
+  const { LobbyScene } = await import('../src/scenes/lobby.js');
+  const lobbyGame = makeGame();
+  lobbyGame.audio.stopBgm = noop;
+  const lobby = new LobbyScene(lobbyGame);
+  const fakeLobbyClient = {
+    url: 'ws://127.0.0.1:8000/ws',
+    handlers: new Map(),
+    on(type, fn) {
+      let s = this.handlers.get(type);
+      if (!s) { s = new Set(); this.handlers.set(type, s); }
+      s.add(fn);
+      return () => s.delete(fn);
+    },
+    connect: noop,
+    createRoom: noop,
+    joinRoom: noop,
+    close: noop,
+  };
+  lobby.client = fakeLobbyClient;
+  lobby._clientUnsubs.push(
+    fakeLobbyClient.on('error', () => { lobby.error = 'leaked'; }),
+    fakeLobbyClient.on('open', () => { lobby.error = 'leaked-open'; }),
+  );
+  lobby._startGame({ code: '5678', slot: 0, token: 'tk2', epoch: 1 });
+  lobby.exit();
+  check('LobbyScene 开局与 exit 后无残留 error/open 大厅监听器',
+    fakeLobbyClient.handlers.get('error').size === 0 &&
+    fakeLobbyClient.handlers.get('open').size === 0 &&
+    lobbyGame.net?.code === '5678');
+
+  // 近距离复活（距离 <= 24px）仍直接 snap 到出生点不滑翔
+  const authWorld = new World(makeGame(), 0);
+  const mirWorld = new World(makeGame(), 0);
+  authWorld.players[1].x = 144; authWorld.players[1].y = 192;
+  authWorld.players[1].alive = true; authWorld.players[1].spawnTimer = 32;
+  mirWorld.players[1].x = 136; mirWorld.players[1].y = 192; // 距出生点仅 8px
+  mirWorld.players[1].alive = false; mirWorld.players[1].spawnTimer = 0;
+  pushSnapshot(mirWorld, serializeWorld(authWorld, { hf: 30 }), 0);
+  check('联机近距离复活（<=24px）立即 snap 落位不滑翔',
+    mirWorld.players[1].x === 144 && mirWorld.players[1].y === 192);
+
+  // 6. 房主超时离线且另一席位已阵亡无余命时补做全灭判定
+  let clock4 = 20_000;
+  const srv4 = new RealtimeGameService(registry, { now: () => clock4, reconnectMs: 30_000 });
+  const h4 = makeSocket();
+  const g4 = makeSocket();
+  srv4.attach(h4); srv4.attach(g4);
+  srv4.handleMessage(h4, { t: 'create', protocol: PROTOCOL_VERSION, game: 'tank' });
+  const c4 = lastMessage(h4, 'created');
+  srv4.handleMessage(g4, { t: 'join', protocol: PROTOCOL_VERSION, code: c4.code });
+  const j4 = lastMessage(g4, 'joined');
+  srv4.handleMessage(h4, { t: 'command', epoch: c4.epoch, command: 'ready', phaseId: 1 });
+  srv4.handleMessage(g4, { t: 'command', epoch: j4.epoch, command: 'ready', phaseId: 1 });
+  srv4.tick();
+  const m4 = srv4.rooms.get(c4.code).match;
+  m4.world.players[1].alive = false;
+  m4.world.lives[1] = 0;
+  m4.world.respawnTimers[1] = 0;
+  srv4.handleClose(h4);
+  clock4 += 30_001;
+  srv4.tick();
+  check('房主超时离线且 P2 已无余命时补判坦克全灭结束',
+    m4.world.state === 'over' && m4.world.overReason === 'tank');
+
+  session4.destroy();
 }
 
 console.log(`\n联机 v3 结果：${pass} 通过，${fail} 失败`);

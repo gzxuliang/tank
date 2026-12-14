@@ -6,6 +6,7 @@ import { IntroScene } from '../scenes/intro.js';
 import { GameScene } from '../scenes/game.js';
 import { TallyScene } from '../scenes/tally.js';
 import { GameOverScene } from '../scenes/gameover.js';
+import { VictoryScene } from '../scenes/victory.js';
 
 const SESSION_KEY = 'tank_net_session_v3';
 const BASE_INTERP_DELAY = 4;
@@ -29,6 +30,7 @@ function heldState(input) {
     right: !!input.state.right,
     down: !!input.state.down,
     left: !!input.state.left,
+    dir: typeof input.dirHeld === 'function' ? input.dirHeld() : -1,
   };
 }
 
@@ -63,6 +65,7 @@ export class NetGameController {
     this.token = welcome.token;
     this.epoch = welcome.epoch;
     this.phaseId = 0;
+    this.pauseOwner = 0;
     this.readySlots = new Set();
     this.status = 'connected';
     this.currentSession = null;
@@ -70,6 +73,7 @@ export class NetGameController {
     this.reconnectTimer = null;
     this.reconnectAttempt = 0;
     this.pendingOpenOff = null;
+    this._submittedScorePhaseIds = new Set();
     // 输入与开火序号跨关卡延续：服务端席位序号整场对局单调递增，
     // 新战斗会话必须从这里续号，否则服务端会把 seq 倒退的输入全部丢弃。
     this.carriedSeq = 0;
@@ -84,6 +88,9 @@ export class NetGameController {
       if (message.phaseId !== this.phaseId || !Array.isArray(message.slots)) return;
       this.readySlots = new Set(message.slots);
     });
+    this.client.on('pause-owner', (message) => {
+      if (Number.isInteger(message.slot)) this.pauseOwner = message.slot;
+    });
     this.client.on('seat-status', (message) => {
       if (message.slot !== this.slot && message.removed) this.game.notice = '另一名玩家已离开，对局继续';
     });
@@ -91,15 +98,24 @@ export class NetGameController {
     this.client.on('resumed', (message) => this._onResumed(message));
     this.client.on('resume-rejected', (message) => this._resumeRejected(message));
     this.client.on('snap', (message) => {
+      if (Number.isInteger(message.po)) this.pauseOwner = message.po;
       if (!this.currentSession) this.pendingSnapshot = message;
     });
+  }
+
+  hasSubmittedScoreForPhase(phaseId = this.phaseId) {
+    return this._submittedScorePhaseIds.has(phaseId);
+  }
+
+  markScoreSubmittedForPhase(phaseId = this.phaseId) {
+    this._submittedScorePhaseIds.add(phaseId);
   }
 
   activate() {
     this.game.mode = 'net';
     this.game.net = this;
     this.game.resetRun();
-    this.game.audio.stopBgm();
+    this.game.audio?.stopBgm?.();
   }
 
   createGameSession(scene) {
@@ -133,11 +149,15 @@ export class NetGameController {
     }
     this.currentSession = null;
     if (message.phase === 'intro') {
+      if (typeof message.score === 'number') this.game.score = message.score;
       this.game.engine.changeScene(new IntroScene(this.game, message.stageIndex));
     } else if (message.phase === 'playing') {
+      if (typeof message.score === 'number') this.game.score = message.score;
       this.game.engine.changeScene(new GameScene(this.game, message.stageIndex, 20));
     } else if (message.phase === 'tally') {
       this.game.engine.changeScene(new TallyScene(this.game, message.stageIndex, message.killStats));
+    } else if (message.phase === 'victory') {
+      this.game.engine.changeScene(new VictoryScene(this.game, message.stageIndex));
     } else if (message.phase === 'over') {
       this.game.engine.changeScene(new GameOverScene(this.game, message.stageIndex, message.reason || 'tank'));
     }
@@ -217,7 +237,10 @@ export function restoreNetSession(game, transportFactory = null) {
   });
   controller.status = 'reconnecting';
   controller.activate();
-  client.on('open', () => client.resume(saved.code, saved.token));
+  const offOpen = client.on('open', () => {
+    offOpen();
+    client.resume(saved.code, saved.token);
+  });
   client.connect();
   return controller;
 }
@@ -233,7 +256,9 @@ export class NetGameSession {
     this.history = new Map();
     this.pendingBatch = [];
     this.predictedFires = new Map();
+    this.retiredPredictedFires = new Map(); // 本地已提前碰撞销毁的预测子弹：防止匹配快照后复活
     this.localFireAudio = new Set();
+    this.localTick = 0;
     this.latestServerFrame = 0;
     this.renderFrame = undefined;
     this.interpDelay = BASE_INTERP_DELAY;
@@ -255,6 +280,7 @@ export class NetGameSession {
   update() {
     const world = this.scene.world;
     if (!world) return;
+    this.localTick++;
     if (!this.disconnected && this.controller.status === 'connected') this._sampleAndPredict(world);
     this._interpolate(world);
     this._advanceLocalBullets(world);
@@ -274,6 +300,7 @@ export class NetGameSession {
     this.history.clear();
     this.pendingBatch.length = 0;
     this.predictedFires.clear();
+    this.retiredPredictedFires.clear();
     this.localFireAudio.clear();
     this.lastAcknowledgedInput = -1;
   }
@@ -309,7 +336,12 @@ export class NetGameSession {
       viewHf: frame.viewFrame,
     } : null;
     const input = {
-      dirHeld: () => frame.held.up ? 0 : frame.held.right ? 1 : frame.held.down ? 2 : frame.held.left ? 3 : -1,
+      dirHeld: () => {
+        if (Number.isInteger(frame.held.dir) && frame.held.dir >= -1 && frame.held.dir <= 3) {
+          return frame.held.dir;
+        }
+        return frame.held.up ? 0 : frame.held.right ? 1 : frame.held.down ? 2 : frame.held.left ? 3 : -1;
+      },
       pressed: (action) => action === 'fire' && !!frame.fireSeq,
     };
     const fired = me.applyControl(world, input);
@@ -337,7 +369,10 @@ export class NetGameSession {
     this.latestServerFrame = snapshot.sf ?? snapshot.hf;
     this._updateJitter(snapshot);
     const authoritative = snapshot.pl && snapshot.pl[this.controller.slot];
-    pushSnapshot(world, snapshot, this.controller.slot);
+    for (const [k, exp] of this.retiredPredictedFires) {
+      if (exp <= this.localTick) this.retiredPredictedFires.delete(k);
+    }
+    pushSnapshot(world, snapshot, this.controller.slot, this.retiredPredictedFires);
     this._reconcile(world, snapshot.ack, authoritative);
     for (const event of snapshot.ev || []) {
       const name = typeof event === 'string' ? event : event.name;
@@ -418,37 +453,58 @@ export class NetGameSession {
     const latest = buffer[buffer.length - 1].hf;
     const oldest = buffer[0].hf;
     const target = latest - this.interpDelay;
-    if (this.renderFrame === undefined || this.renderFrame < oldest) this.renderFrame = Math.max(oldest, target);
-    else this.renderFrame = Math.min(target, this.renderFrame + 1);
+    if (this.renderFrame === undefined) {
+      this.renderFrame = Math.max(oldest, target);
+    } else if (this.renderFrame < oldest - 8 || target - this.renderFrame > 18) {
+      // 仅在严重落后于缓冲窗口或大跨度跳帧时直接 snap，常规抖动不跳跃
+      this.renderFrame = Math.max(oldest, target);
+    } else {
+      // 单调递增自适应时钟步进：禁止 renderFrame 倒退引发倒车抽搐，小偏差微调步进平滑追赶
+      const diff = target - this.renderFrame;
+      let step = 1;
+      if (diff > 0.5) step = Math.min(2, 1 + diff * 0.15);
+      else if (diff < -0.5) step = Math.max(0.5, 1 + diff * 0.12);
+      if (this.renderFrame < latest) {
+        this.renderFrame = Math.min(latest, Math.max(this.renderFrame, this.renderFrame + step));
+      }
+      if (this.renderFrame < oldest) this.renderFrame = oldest;
+    }
     interpolateTo(world, this.renderFrame, this.controller.slot);
+  }
+
+  _retirePredictedBullet(bullet) {
+    bullet.alive = false;
+    if (bullet.localPredicted && typeof bullet.clientFireSeq === 'number' && typeof bullet.clientFireEpoch === 'number') {
+      this.retiredPredictedFires.set(`${bullet.clientFireEpoch}:${bullet.clientFireSeq}`, this.localTick + 180);
+    }
   }
 
   _advanceLocalBullets(world) {
     for (const bullet of world.bullets) {
       if (!bullet.localPredicted) continue;
       bullet._age = (bullet._age || 0) + 1;
-      if (bullet._age > 120) { bullet.alive = false; continue; }
+      if (bullet._age > 120) { this._retirePredictedBullet(bullet); continue; }
       const steps = Math.ceil(bullet.speed);
       for (let i = 0; i < steps && bullet.alive; i++) {
         bullet.x += DIR_DX[bullet.dir] * (bullet.speed / steps);
         bullet.y += DIR_DY[bullet.dir] * (bullet.speed / steps);
         if (bullet.x < 0 || bullet.x > MAP_W * TILE || bullet.y < 0 || bullet.y > MAP_W * TILE) {
-          bullet.alive = false;
+          this._retirePredictedBullet(bullet);
           break;
         }
         const rect = bullet.hitRect();
         if (world.tilemap.bulletHit(rect.x, rect.y, rect.w, rect.h, bullet.power, false).result) {
-          bullet.alive = false;
+          this._retirePredictedBullet(bullet);
           break;
         }
         // 让本地画面也在敌坦/队友前停下；真正的命中、击毁、扣命和重生仍以服务端快照为准。
         if (bullet.isPlayerBullet) {
           const hitEnemy = world.enemies.find((enemy) => enemy.alive && enemy.spawnTimer <= 0 &&
             bullet._overlaps(enemy));
-          if (hitEnemy) bullet.alive = false;
+          if (hitEnemy) { this._retirePredictedBullet(bullet); break; }
           const hitPlayer = world.players.find((player) => player.alive && player.spawnTimer <= 0 &&
             player.id !== bullet.ownerId && bullet._overlaps(player));
-          if (hitPlayer) bullet.alive = false;
+          if (hitPlayer) { this._retirePredictedBullet(bullet); break; }
         }
       }
     }

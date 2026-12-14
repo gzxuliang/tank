@@ -13,6 +13,7 @@ function makeInput(frame) {
   const held = frame.held || {};
   return {
     dirHeld() {
+      if (Number.isInteger(held.dir) && held.dir >= -1 && held.dir <= 3) return held.dir;
       if (held.up) return 0;
       if (held.right) return 1;
       if (held.down) return 2;
@@ -37,6 +38,7 @@ export const tankGameDefinition = {
     if (frame.viewFrame != null && !validNumber(frame.viewFrame)) return false;
     const held = frame.held;
     if (!held || typeof held !== 'object') return false;
+    if (held.dir !== undefined && (!Number.isInteger(held.dir) || held.dir < -1 || held.dir > 3)) return false;
     return ['up', 'right', 'down', 'left'].every((key) => held[key] === undefined || typeof held[key] === 'boolean');
   },
 
@@ -60,12 +62,23 @@ export class TankMatch {
     this.playerLevels = [0, 0];
     this.audioEvents = [];
     this.paused = false;
+    this.pauseOwner = 0;
     this.lastFireSeq = [0, 0];
+    this._cachedSnapFrame = -1;
+    this._cachedBaseSnap = null;
+    this._cachedMapFrame = -1;
+    this._cachedMapSnap = null;
     this.events.push(this.phaseMessage());
   }
 
   phaseMessage() {
-    const message = { t: 'phase', phase: this.phase, phaseId: this.phaseId, stageIndex: this.stageIndex };
+    const message = {
+      t: 'phase',
+      phase: this.phase,
+      phaseId: this.phaseId,
+      stageIndex: this.stageIndex,
+      score: this.score,
+    };
     if (this.phase === 'tally' && this.world) message.killStats = this.world.killStats.map((row) => ({ ...row }));
     if (this.phase === 'over' && this.world) message.reason = this.world.overReason;
     return message;
@@ -82,7 +95,7 @@ export class TankMatch {
       // 客户端只有收到服务端确认后才显示“正在等待”，避免断线时把未送达的准备误认为成功。
       this.events.push({ t: 'ready-status', phaseId: this.phaseId, slots: [...this.ready] });
     }
-    if (message.command === 'pause' && slot === 0 && this.phase === 'playing') {
+    if (message.command === 'pause' && slot === this.pauseOwner && this.phase === 'playing') {
       this.paused = !this.paused;
       // 暂停状态立即广播，让双方客户端当帧同步停止/恢复预测，不等下一份快照
       this.events.push({ t: 'pause', ps: this.paused });
@@ -116,11 +129,25 @@ export class TankMatch {
     }
     if (this.phase === 'tally') {
       if (this._allActiveReady()) {
-        if (this.stageIndex + 1 >= LEVELS.length) this._setPhase('over');
+        // 第 10 关通关后独立走胜利收口（不复用 over 阶段）
+        if (this.stageIndex + 1 >= LEVELS.length) this._setPhase('victory');
         else {
           this.stageIndex++;
           this._setPhase('intro');
         }
+      }
+      return;
+    }
+    if (this.phase === 'victory') {
+      if (this._allActiveReady()) {
+        this.stageIndex = 0;
+        this.score = 0;
+        this.lives = [3, 3];
+        this.playerLevels = [0, 0];
+        this.lastFireSeq = [0, 0];
+        this.hitstop = 0;
+        this.paused = false;
+        this._setPhase('intro');
       }
       return;
     }
@@ -147,15 +174,31 @@ export class TankMatch {
 
   snapshot(_slot, full) {
     if (!this.world) return null;
-    const snapshot = serializeWorld(this.world, {
-      sf: this.frame,
-      phase: this.phase,
-      phaseId: this.phaseId,
-      ev: full ? [] : [...this.audioEvents],
-      ps: this.paused,
-    });
-    if (full || this.world.tilemap._dirty) snapshot.map = serializeMap(this.world.tilemap, this.stageIndex);
-    return snapshot;
+    let base;
+    if (!full && this._cachedSnapFrame === this.frame && this._cachedBaseSnap) {
+      base = { ...this._cachedBaseSnap };
+    } else {
+      base = serializeWorld(this.world, {
+        sf: this.frame,
+        phase: this.phase,
+        phaseId: this.phaseId,
+        ev: full ? [] : [...this.audioEvents],
+        ps: this.paused,
+        po: this.pauseOwner,
+      });
+      if (!full) {
+        this._cachedSnapFrame = this.frame;
+        this._cachedBaseSnap = base;
+      }
+    }
+    if (full || this.world.tilemap._dirty) {
+      if (this._cachedMapFrame !== this.frame || !this._cachedMapSnap) {
+        this._cachedMapFrame = this.frame;
+        this._cachedMapSnap = serializeMap(this.world.tilemap, this.stageIndex);
+      }
+      base = { ...base, map: this._cachedMapSnap };
+    }
+    return base;
   }
 
   afterSnapshot() {
@@ -163,6 +206,10 @@ export class TankMatch {
     this.world.fxEvents = [];
     this.world.tilemap._dirty = false;
     this.audioEvents = [];
+    this._cachedSnapFrame = -1;
+    this._cachedBaseSnap = null;
+    this._cachedMapFrame = -1;
+    this._cachedMapSnap = null;
   }
 
   drainEvents() {
@@ -175,11 +222,38 @@ export class TankMatch {
     if (this.removed.has(slot)) return;
     this.removed.add(slot);
     this.ready.delete(slot);
+
+    // 房主/暂停权限者超时离场：若处于暂停则立即解除并广播，再把暂停权移交当前最小存活席位
+    if (slot === this.pauseOwner) {
+      if (this.paused) {
+        this.paused = false;
+        this.events.push({ t: 'pause', ps: false });
+      }
+      const active = this._activeSlots();
+      if (active.length > 0) {
+        this.pauseOwner = active[0];
+        this.events.push({ t: 'pause-owner', slot: this.pauseOwner });
+      }
+    }
+
     if (!this.world) return;
     const player = this.world.players[slot];
     if (player) player.alive = false;
     this.world.lives[slot] = 0;
     this.world.respawnTimers[slot] = 0;
+
+    // 补做全灭 GameOver 判定（防止剩余玩家此前已阵亡无余命却因对方断线卡在 playing）
+    if (this.phase === 'playing' && this.world.state === 'playing') {
+      const canContinue = this.world.players.some(
+        (pl, idx) => pl.alive || this.world.lives[idx] > 0 || this.world.respawnTimers[idx] > 0
+      );
+      if (!canContinue) {
+        this.world.state = 'over';
+        this.world.overReason = 'tank';
+        this.world.stateTimer = 160;
+        this.world.audio.gameOver();
+      }
+    }
   }
 
   onSeatResumed(slot) {
@@ -198,6 +272,8 @@ export class TankMatch {
   _startStage() {
     this.ready.clear();
     this.audioEvents = [];
+    const active = this._activeSlots();
+    this.pauseOwner = active.length > 0 ? active[0] : 0;
     const audio = {};
     for (const method of AUDIO_METHODS) {
       audio[method] = () => {
@@ -233,6 +309,7 @@ export class TankMatch {
   // 联机全灭后保留房间和当前关卡；双方各确认一次就直接开始，
   // 不再经过需要第二次准备的开幕阶段。
   _restartStage() {
+    this.score = 0; // 失败重开当前关重置分数，杜绝无限刷榜
     this.lives = [3, 3];
     this.playerLevels = [0, 0];
     this.lastFireSeq = [0, 0];

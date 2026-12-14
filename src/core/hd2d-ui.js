@@ -1,11 +1,133 @@
 // 共享 HD-2D 界面渲染原语：统一非战斗场景的《歧路旅人》古典 JRPG 舞台、画框、分隔线与菜单高亮
 // 全部样式自动联动 getAtmosphere(game.atmosphere)，全程零 blur()，兼容 Node 测试桩
-import { LOGICAL_W, LOGICAL_H } from './const.js';
+import { LOGICAL_W, LOGICAL_H, FIELD_SIZE } from './const.js';
 import { getAtmosphere } from './atmosphere.js';
 import { blit, createLayer } from './assets.js';
 
 const dioramaCache = new Map();
 const liveGroundCache = new Map();
+const glowSpriteCache = new Map();
+const staticOverlayCache = new Map();
+const skyBackdropCache = new Map();
+const rayBeamCache = new Map();
+
+const GLOW_SPECS = {
+  aura:      [[0, 'rgba(255, 222, 146, 1)'], [1, 'rgba(255, 170, 70, 0)']],
+  headlight: [[0, 'rgba(255, 236, 178, 1)'], [1, 'rgba(255, 200, 110, 0)']],
+  baseGlow:  [[0, 'rgba(255, 206, 98, 1)'],  [1, 'rgba(255, 120, 30, 0)']],
+  powerup:   [[0, 'rgba(255, 240, 168, 1)'], [1, 'rgba(255, 195, 75, 0)']],
+  bullet:    [[0, 'rgba(255, 240, 175, 1)'], [1, 'rgba(255, 130, 30, 0)']],
+  missile:   [[0, 'rgba(255, 215, 145, 1)'], [1, 'rgba(255, 130, 30, 0)']],
+  explosion: [[0, 'rgba(255, 250, 212, 1)'], [0.42, 'rgba(255, 160, 52, 0.76)'], [1, 'rgba(255, 55, 10, 0)']],
+  emberBase: [[0, 'rgba(255, 96, 42, 1)'],   [1, 'rgba(255, 48, 16, 0)']],
+};
+
+export function getGlowSprite(key) {
+  if (glowSpriteCache.has(key)) return glowSpriteCache.get(key);
+  const stops = GLOW_SPECS[key] || GLOW_SPECS.aura;
+  const c = document.createElement('canvas');
+  c.width = 64;
+  c.height = 64;
+  const g = c.getContext('2d');
+  const gr = g.createRadialGradient(32, 32, 0, 32, 32, 32);
+  for (const [offset, color] of stops) gr.addColorStop(offset, color);
+  g.fillStyle = gr;
+  g.fillRect(0, 0, 64, 64);
+  glowSpriteCache.set(key, c);
+  return c;
+}
+
+export function drawGlowSprite(ctx, key, cx, cy, r, alpha = 1) {
+  if (alpha <= 0.005 || r <= 0) return;
+  const tex = getGlowSprite(key);
+  const prevAlpha = ctx.globalAlpha;
+  ctx.globalAlpha = prevAlpha * Math.min(1, alpha);
+  ctx.drawImage(tex, cx - r, cy - r, r * 2, r * 2);
+  ctx.globalAlpha = prevAlpha;
+}
+
+// 预烘焙静态环境微罩 + 太阳/月光泛晕 + 暗角（按 atmosphere.id 与尺寸分类缓存，零帧内渐变创建）
+export function getStaticAtmosOverlay(atmInput, isField = false) {
+  const atm = atmInput || getAtmosphere();
+  const mode = isField ? 'field' : 'screen';
+  const cacheKey = `${atm.id}:${mode}`;
+  if (staticOverlayCache.has(cacheKey)) return staticOverlayCache.get(cacheKey);
+
+  const w = isField ? FIELD_SIZE : LOGICAL_W;
+  const h = isField ? FIELD_SIZE : LOGICAL_H;
+  const [c, g] = createLayer(w, h, true);
+
+  if (atm.ambient) {
+    g.fillStyle = atm.ambient;
+    g.fillRect(0, 0, w, h);
+  }
+
+  const sg = atm.sunGlow;
+  const sx = w * sg.xRatio;
+  const sy = h * sg.yRatio;
+  const sr = w * sg.radiusRatio;
+  const sunGrad = g.createRadialGradient(sx, sy, 2, sx, sy, sr);
+  sunGrad.addColorStop(0, sg.color0);
+  sunGrad.addColorStop(1, sg.color1);
+  g.fillStyle = sunGrad;
+  g.fillRect(0, 0, w, h);
+
+  const rIn = isField ? w * 0.36 : w * 0.34;
+  const rOut = isField ? w * 0.76 : w * 0.74;
+  const vig = g.createRadialGradient(w / 2, h / 2, rIn, w / 2, h / 2, rOut);
+  vig.addColorStop(0, 'rgba(0, 0, 0, 0)');
+  vig.addColorStop(1, atm.vignetteEdge);
+  g.fillStyle = vig;
+  g.fillRect(0, 0, w, h);
+
+  staticOverlayCache.set(cacheKey, c);
+  return c;
+}
+
+// 预烘焙斜向体积光束单条贴图（每帧 3 次 drawImage，消灭每帧 createLinearGradient）
+export function getRayBeam(atmInput, isField = false) {
+  const atm = atmInput || getAtmosphere();
+  const mode = isField ? 'field' : 'screen';
+  const cacheKey = `${atm.id}:${mode}`;
+  if (rayBeamCache.has(cacheKey)) return rayBeamCache.get(cacheKey);
+
+  const h = isField ? FIELD_SIZE : LOGICAL_H;
+  const topW = isField ? 24 : 26;
+  const shiftX = isField ? 110 : 122;
+  const gradEndX = isField ? 40 : 46;
+  const gradEndY = isField ? 100 : 120;
+  const w = shiftX + topW;
+  const [c, g] = createLayer(w, h, true);
+
+  const gr = g.createLinearGradient(0, 0, gradEndX, gradEndY);
+  gr.addColorStop(0, atm.ray);
+  gr.addColorStop(1, atm.rayEnd);
+  g.fillStyle = gr;
+  g.beginPath();
+  g.moveTo(0, 0);
+  g.lineTo(topW, 0);
+  g.lineTo(shiftX + topW, h);
+  g.lineTo(shiftX, h);
+  g.closePath();
+  g.fill();
+
+  rayBeamCache.set(cacheKey, c);
+  return c;
+}
+
+function getSkyBackdrop(atm) {
+  if (skyBackdropCache.has(atm.id)) return skyBackdropCache.get(atm.id);
+  const [c, g] = createLayer(LOGICAL_W, LOGICAL_H, true);
+  const [top, mid, bottom] = atm.sceneBg;
+  const grad = g.createLinearGradient(0, 0, 0, LOGICAL_H);
+  grad.addColorStop(0, top);
+  grad.addColorStop(0.62, mid);
+  grad.addColorStop(1, bottom);
+  g.fillStyle = grad;
+  g.fillRect(0, 0, LOGICAL_W, LOGICAL_H);
+  skyBackdropCache.set(atm.id, c);
+  return c;
+}
 
 function getLiveGround(atm) {
   if (liveGroundCache.has(atm.id)) return liveGroundCache.get(atm.id);
@@ -107,15 +229,11 @@ export function renderLiveSceneBg(ctx, game, frame = 0, opts = {}) {
     for (const [sx, sy] of steels) blit(ctx, A.steel, sx, sy);
     blit(ctx, A.base, baseX, baseY);
 
-    // 基地暖金圣光
+    // 基地暖金圣光（复用 64×64 预烘焙贴图）
     ctx.save();
     ctx.globalCompositeOperation = 'lighter';
     const pulse = 0.85 + 0.15 * Math.sin(frame * 0.08);
-    const bg = ctx.createRadialGradient(baseX + 8, baseY + 8, 1, baseX + 8, baseY + 8, 22);
-    bg.addColorStop(0, `rgba(255, 206, 98, ${(atm.baseGlowAlpha * pulse).toFixed(2)})`);
-    bg.addColorStop(1, 'rgba(255, 120, 30, 0)');
-    ctx.fillStyle = bg;
-    ctx.fillRect(baseX - 14, baseY - 14, 44, 44);
+    drawGlowSprite(ctx, 'baseGlow', baseX + 8, baseY + 8, 22, atm.baseGlowAlpha * pulse);
     ctx.restore();
 
     // 4. 巡逻行驶的当前风格玩家金坦与红坦（带偏移阴影、暖色点光源与车灯）
@@ -135,18 +253,9 @@ export function renderLiveSceneBg(ctx, game, frame = 0, opts = {}) {
     ctx.save();
     ctx.globalCompositeOperation = 'lighter';
     const pcx = px + 8, pcy = py + 8;
-    const pg = ctx.createRadialGradient(pcx, pcy, 1, pcx, pcy, atm.auraRadius);
-    pg.addColorStop(0, `rgba(255, 222, 146, ${atm.auraAlpha})`);
-    pg.addColorStop(1, 'rgba(255, 170, 70, 0)');
-    ctx.fillStyle = pg;
-    ctx.fillRect(pcx - atm.auraRadius, pcy - atm.auraRadius, atm.auraRadius * 2, atm.auraRadius * 2);
-
+    drawGlowSprite(ctx, 'aura', pcx, pcy, atm.auraRadius, atm.auraAlpha);
     const hdx = pdir === 1 ? 14 : -14;
-    const hg = ctx.createRadialGradient(pcx + hdx, pcy, 1, pcx + hdx, pcy, atm.headlightRadius);
-    hg.addColorStop(0, `rgba(255, 236, 178, ${atm.headlightAlpha})`);
-    hg.addColorStop(1, 'rgba(255, 200, 110, 0)');
-    ctx.fillStyle = hg;
-    ctx.fillRect(pcx + hdx - atm.headlightRadius, pcy - atm.headlightRadius, atm.headlightRadius * 2, atm.headlightRadius * 2);
+    drawGlowSprite(ctx, 'headlight', pcx + hdx, pcy, atm.headlightRadius, atm.headlightAlpha);
     ctx.restore();
 
     blit(ctx, A.tanks.player3[pdir][tf], Math.round(px), py);
@@ -158,31 +267,23 @@ export function renderLiveSceneBg(ctx, game, frame = 0, opts = {}) {
     for (const [gx, gy] of grasses) blit(ctx, A.grass[gf], gx, gy);
   }
 
-  // 6. 氛围环境微罩 + 可选色调（如结算暗红余烬）+ 体积光束 + 确定性微尘 + 太阳泛晕 + 暗角
-  if (atm.ambient) {
-    ctx.fillStyle = atm.ambient;
-    ctx.fillRect(0, 0, LOGICAL_W, LOGICAL_H);
-  }
+  // 6. 可选色调 + 体积光束 + 确定性微尘 + 静态预烘焙（环境微罩/太阳泛晕/暗角）
   if (opts.tint) {
     ctx.fillStyle = opts.tint;
     ctx.fillRect(0, 0, LOGICAL_W, LOGICAL_H);
   }
+  _renderScreenRaysAndDust(ctx, atm, frame, opts);
+  ctx.drawImage(getStaticAtmosOverlay(atm, false), 0, 0, LOGICAL_W, LOGICAL_H);
+}
 
+function _renderScreenRaysAndDust(ctx, atm, frame, opts = {}) {
+  const t = frame / 60;
+  const beam = getRayBeam(atm, false);
   ctx.save();
   ctx.globalCompositeOperation = 'lighter';
   for (let i = 0; i < 3; i++) {
     const ox = ((i * 86 + t * 3.5) % (LOGICAL_W + 70)) - 50;
-    const gr = ctx.createLinearGradient(ox, 0, ox + 46, 120);
-    gr.addColorStop(0, atm.ray);
-    gr.addColorStop(1, atm.rayEnd);
-    ctx.fillStyle = gr;
-    ctx.beginPath();
-    ctx.moveTo(ox, 0);
-    ctx.lineTo(ox + 26, 0);
-    ctx.lineTo(ox + 148, LOGICAL_H);
-    ctx.lineTo(ox + 122, LOGICAL_H);
-    ctx.closePath();
-    ctx.fill();
+    ctx.drawImage(beam, ox, 0, beam._lw, LOGICAL_H);
   }
 
   const emberMode = !!opts.embers;
@@ -205,25 +306,6 @@ export function renderLiveSceneBg(ctx, game, frame = 0, opts = {}) {
     }
   }
   ctx.restore();
-
-  const sg = atm.sunGlow;
-  const sunGrad = ctx.createRadialGradient(
-    LOGICAL_W * sg.xRatio, LOGICAL_H * sg.yRatio, 2,
-    LOGICAL_W * sg.xRatio, LOGICAL_H * sg.yRatio, LOGICAL_W * sg.radiusRatio
-  );
-  sunGrad.addColorStop(0, sg.color0);
-  sunGrad.addColorStop(1, sg.color1);
-  ctx.fillStyle = sunGrad;
-  ctx.fillRect(0, 0, LOGICAL_W, LOGICAL_H);
-
-  const vig = ctx.createRadialGradient(
-    LOGICAL_W / 2, LOGICAL_H / 2, LOGICAL_W * 0.34,
-    LOGICAL_W / 2, LOGICAL_H / 2, LOGICAL_W * 0.74
-  );
-  vig.addColorStop(0, 'rgba(0, 0, 0, 0)');
-  vig.addColorStop(1, atm.vignetteEdge);
-  ctx.fillStyle = vig;
-  ctx.fillRect(0, 0, LOGICAL_W, LOGICAL_H);
 }
 
 function getDioramaGround(atm) {
@@ -307,15 +389,11 @@ function renderTitleDiorama(ctx, atm, frame, assets) {
   for (const [sx, sy] of steelPositions) blit(ctx, assets.steel, sx, sy);
   blit(ctx, assets.base, shrineX, shrineY);
 
-  // 基地暖金微光
+  // 基地暖金微光（复用 64×64 预烘焙贴图）
   ctx.save();
   ctx.globalCompositeOperation = 'lighter';
   const pulse = 0.85 + 0.15 * Math.sin(frame * 0.08);
-  const bg = ctx.createRadialGradient(shrineX + 8, shrineY + 8, 1, shrineX + 8, shrineY + 8, 22);
-  bg.addColorStop(0, `rgba(255, 206, 98, ${(atm.baseGlowAlpha * pulse).toFixed(2)})`);
-  bg.addColorStop(1, 'rgba(255, 120, 30, 0)');
-  ctx.fillStyle = bg;
-  ctx.fillRect(shrineX - 14, shrineY - 14, 44, 44);
+  drawGlowSprite(ctx, 'baseGlow', shrineX + 8, shrineY + 8, 22, atm.baseGlowAlpha * pulse);
   ctx.restore();
 
   // P1 与敌坦对峙 + 偏移投影 + 主角车灯光晕
@@ -327,17 +405,8 @@ function renderTitleDiorama(ctx, atm, frame, assets) {
 
   ctx.save();
   ctx.globalCompositeOperation = 'lighter';
-  const pg = ctx.createRadialGradient(p1x + 8, p1y + 8, 1, p1x + 8, p1y + 8, atm.auraRadius);
-  pg.addColorStop(0, `rgba(255, 222, 146, ${atm.auraAlpha})`);
-  pg.addColorStop(1, 'rgba(255, 170, 70, 0)');
-  ctx.fillStyle = pg;
-  ctx.fillRect(p1x + 8 - atm.auraRadius, p1y + 8 - atm.auraRadius, atm.auraRadius * 2, atm.auraRadius * 2);
-
-  const hg = ctx.createRadialGradient(p1x + 22, p1y + 8, 1, p1x + 22, p1y + 8, atm.headlightRadius);
-  hg.addColorStop(0, `rgba(255, 236, 178, ${atm.headlightAlpha})`);
-  hg.addColorStop(1, 'rgba(255, 200, 110, 0)');
-  ctx.fillStyle = hg;
-  ctx.fillRect(p1x + 22 - atm.headlightRadius, p1y + 8 - atm.headlightRadius, atm.headlightRadius * 2, atm.headlightRadius * 2);
+  drawGlowSprite(ctx, 'aura', p1x + 8, p1y + 8, atm.auraRadius, atm.auraAlpha);
+  drawGlowSprite(ctx, 'headlight', p1x + 22, p1y + 8, atm.headlightRadius, atm.headlightAlpha);
   ctx.restore();
 
   const tread = (frame >> 3) & 1;
@@ -357,16 +426,9 @@ function renderTitleDiorama(ctx, atm, frame, assets) {
  */
 export function renderHd2dBackdrop(ctx, atmInput, frame = 0, opts = {}) {
   const atm = atmInput || getAtmosphere();
-  const t = frame / 60;
-  const [top, mid, bottom] = atm.sceneBg;
 
-  // 1. 氛围天空渐变
-  const grad = ctx.createLinearGradient(0, 0, 0, LOGICAL_H);
-  grad.addColorStop(0, top);
-  grad.addColorStop(0.62, mid);
-  grad.addColorStop(1, bottom);
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, LOGICAL_W, LOGICAL_H);
+  // 1. 氛围天空渐变（离屏缓存）
+  ctx.drawImage(getSkyBackdrop(atm), 0, 0, LOGICAL_W, LOGICAL_H);
 
   // 可选色调叠层（如 GameOverScene 暗红余烬氛围）
   if (opts.tint) {
@@ -379,65 +441,9 @@ export function renderHd2dBackdrop(ctx, atmInput, frame = 0, opts = {}) {
     renderTitleDiorama(ctx, atm, frame, opts.assets);
   }
 
-  // 3. 斜向体积光束（God Rays）
-  ctx.save();
-  ctx.globalCompositeOperation = 'lighter';
-  for (let i = 0; i < 3; i++) {
-    const ox = ((i * 86 + t * 3.5) % (LOGICAL_W + 70)) - 50;
-    const gr = ctx.createLinearGradient(ox, 0, ox + 46, 120);
-    gr.addColorStop(0, atm.ray);
-    gr.addColorStop(1, atm.rayEnd);
-    ctx.fillStyle = gr;
-    ctx.beginPath();
-    ctx.moveTo(ox, 0);
-    ctx.lineTo(ox + 26, 0);
-    ctx.lineTo(ox + 148, LOGICAL_H);
-    ctx.lineTo(ox + 122, LOGICAL_H);
-    ctx.closePath();
-    ctx.fill();
-  }
-
-  // 4. 确定性漂浮微尘 / 萤火虫 / 火星粒子（仅依赖 frame，不影响任何游戏逻辑随机流）
-  const emberMode = !!opts.embers;
-  const dustRgb = emberMode ? '255, 138, 74' : atm.dust;
-  const count = emberMode ? 26 : 22;
-  for (let i = 0; i < count; i++) {
-    const h1 = ((i * 73 + 19) % 97) / 97;
-    const h2 = ((i * 137 + 41) % 89) / 89;
-    const sp = 0.35 + ((i * 29) % 17) / 20;
-    const driftX = emberMode ? Math.sin(t * 1.6 + i * 0.9) * 6 : t * 4.5 * sp;
-    const driftY = emberMode ? -t * 11 * sp : -t * 3.2 * sp + Math.sin(t * 1.4 + i) * 3;
-    const x = ((h1 * LOGICAL_W + driftX) % LOGICAL_W + LOGICAL_W) % LOGICAL_W;
-    const y = ((h2 * LOGICAL_H + driftY) % LOGICAL_H + LOGICAL_H) % LOGICAL_H;
-    const al = Math.max(0.14, 0.36 + 0.36 * Math.sin(t * 2.2 + i));
-    ctx.fillStyle = `rgba(${dustRgb}, ${al.toFixed(2)})`;
-    ctx.fillRect(Math.round(x), Math.round(y), 1, 1);
-    if ((atm.dustGlow || emberMode) && i % 3 === 0) {
-      ctx.fillStyle = `rgba(${dustRgb}, ${(al * 0.44).toFixed(2)})`;
-      ctx.fillRect(Math.round(x) - 1, Math.round(y) - 1, 3, 3);
-    }
-  }
-  ctx.restore();
-
-  // 5. 定向太阳/月光泛晕与柔和镜头暗角（零 blur）
-  const sg = atm.sunGlow;
-  const sx = LOGICAL_W * sg.xRatio;
-  const sy = LOGICAL_H * sg.yRatio;
-  const sr = LOGICAL_W * sg.radiusRatio;
-  const sunGrad = ctx.createRadialGradient(sx, sy, 2, sx, sy, sr);
-  sunGrad.addColorStop(0, sg.color0);
-  sunGrad.addColorStop(1, sg.color1);
-  ctx.fillStyle = sunGrad;
-  ctx.fillRect(0, 0, LOGICAL_W, LOGICAL_H);
-
-  const vig = ctx.createRadialGradient(
-    LOGICAL_W / 2, LOGICAL_H / 2, LOGICAL_W * 0.32,
-    LOGICAL_W / 2, LOGICAL_H / 2, LOGICAL_W * 0.72
-  );
-  vig.addColorStop(0, 'rgba(0, 0, 0, 0)');
-  vig.addColorStop(1, atm.vignetteEdge);
-  ctx.fillStyle = vig;
-  ctx.fillRect(0, 0, LOGICAL_W, LOGICAL_H);
+  // 3. 斜向体积光束 + 确定性漂浮微尘 + 静态太阳泛晕/暗角
+  _renderScreenRaysAndDust(ctx, atm, frame, opts);
+  ctx.drawImage(getStaticAtmosOverlay(atm, false), 0, 0, LOGICAL_W, LOGICAL_H);
 }
 
 /**

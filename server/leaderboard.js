@@ -30,6 +30,7 @@ export class LeaderboardStore {
     this.file = file;
     this.max = max;
     this.entries = [];
+    this._saveChain = Promise.resolve();
   }
 
   load() {
@@ -42,13 +43,22 @@ export class LeaderboardStore {
     this.entries.sort(byRank);
   }
 
+  // 异步串行队列落盘，禁止同步 writeFileSync 阻塞 60Hz 联机主循环
   save() {
-    try {
-      fs.mkdirSync(path.dirname(this.file), { recursive: true });
-      const tmp = this.file + '.tmp';
-      fs.writeFileSync(tmp, JSON.stringify(this.entries));
-      fs.renameSync(tmp, this.file); // 同目录 rename，原子替换
-    } catch { /* 只读文件系统：本次成绩仅保留在内存 */ }
+    const payload = JSON.stringify(this.entries);
+    this._saveChain = this._saveChain.then(async () => {
+      try {
+        await fs.promises.mkdir(path.dirname(this.file), { recursive: true });
+        const tmp = `${this.file}.tmp`;
+        await fs.promises.writeFile(tmp, payload, 'utf8');
+        await fs.promises.rename(tmp, this.file); // 同目录 rename，原子替换
+      } catch { /* 只读文件系统：本次成绩仅保留在内存 */ }
+    });
+    return this._saveChain;
+  }
+
+  flush() {
+    return this._saveChain;
   }
 
   list(limit = 10) {
@@ -104,17 +114,31 @@ export function createLeaderboardHandler(store, { rateMs = 5000, now = () => Dat
       }
       if (lastPostByIp.size > 1000) lastPostByIp.clear(); // 防止映射无界增长
       lastPostByIp.set(ip, now());
-      let body = '';
+      const chunks = [];
+      let totalBytes = 0;
+      let ended = false;
       req.on('data', (chunk) => {
-        body += chunk;
-        if (body.length > MAX_BODY) { json(res, 413, { error: '请求体过大' }); req.destroy(); }
+        if (ended) return;
+        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        totalBytes += buf.byteLength;
+        if (totalBytes > MAX_BODY) {
+          ended = true;
+          json(res, 413, { error: '请求体过大' });
+          req.destroy();
+          return;
+        }
+        chunks.push(buf);
       });
       req.on('end', () => {
+        if (ended) return;
+        ended = true;
+        const body = Buffer.concat(chunks).toString('utf8');
         let parsed;
         try { parsed = JSON.parse(body); } catch { json(res, 400, { error: 'JSON 解析失败' }); return; }
         const result = store.submit(parsed);
         json(res, result.ok ? 200 : 400, result);
       });
+      req.on('error', () => { ended = true; });
       return;
     }
     json(res, 404, { error: 'not found' });

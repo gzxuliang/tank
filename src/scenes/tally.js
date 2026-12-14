@@ -6,6 +6,7 @@ import { escHtml } from '../core/ui-overlay.js';
 import { renderLiveSceneBg, drawHd2dPanel, drawHd2dDivider } from '../core/hd2d-ui.js';
 import { drawText } from '../core/text.js';
 import { blit } from '../core/assets.js';
+import { flushInputs } from '../core/input.js';
 import { ENEMY_TYPES } from '../game/enemy.js';
 import { LEVELS } from '../game/levels.js';
 import { IntroScene } from './intro.js';
@@ -14,6 +15,7 @@ import { submitScore } from '../net/leaderboard.js';
 
 const ORDER = ['basic', 'fast', 'power', 'armor'];
 const NAMES = { basic: '普通', fast: '快速', power: '火力', armor: '装甲' };
+const tallySpriteUrlCache = new Map();
 
 export class TallyScene {
   // killStats：按玩家分列的击毁数组 [{basic,fast,power,armor}, ...]
@@ -34,8 +36,12 @@ export class TallyScene {
     this.doneTimer = 0;
     this.clearedAll = stageIndex + 1 >= LEVELS.length;
     this.retryAt = 0;
-    // 通关同样上传排行榜（普通失败在 GameOverScene 上传）
-    if (this.clearedAll && game.score > 0) {
+    this._domCache = null;
+    this._lastSyncSig = null;
+    // 通关同样上传排行榜（普通失败在 GameOverScene 上传；同 phaseId 重连不重复上传）
+    const alreadySubmitted = game.net?.hasSubmittedScoreForPhase?.();
+    if (this.clearedAll && game.score > 0 && !alreadySubmitted) {
+      game.net?.markScoreSubmittedForPhase?.();
       submitScore({ name: game.username, score: game.score, stage: LEVELS.length, mode: game.mode, cleared: true });
     }
   }
@@ -93,12 +99,17 @@ export class TallyScene {
         this._advance();
       }
     }
-    input.postUpdate();
+    flushInputs(this.game);
   }
 
   _spriteDataUrl(key) {
+    const styleId = this.game.artStyle || 'default';
+    const cacheKey = `${styleId}:${key}`;
+    if (tallySpriteUrlCache.has(cacheKey)) return tallySpriteUrlCache.get(cacheKey);
     const sprite = this.game.assets?.tanks?.[key === 'armor' ? 'armor4' : key]?.[1]?.[0];
-    return sprite && typeof sprite.toDataURL === 'function' ? sprite.toDataURL() : '';
+    const url = (sprite && typeof sprite.toDataURL === 'function') ? sprite.toDataURL() : '';
+    if (url) tallySpriteUrlCache.set(cacheKey, url);
+    return url;
   }
 
   _syncOverlay() {
@@ -107,7 +118,7 @@ export class TallyScene {
     const tk = getUiThemeTokens(this.game.uiTheme);
     const key = `tally:${this.stageIndex}:${this.twoPlayer}:${this.clearedAll}:${this.game.artStyle}:${this.game.atmosphere}`;
 
-    ov.show(tk.id, key, () => {
+    const rebuilt = ov.show(tk.id, key, () => {
       const rows = ORDER.map((k) => {
         const iconUrl = this._spriteDataUrl(k);
         const iconHtml = iconUrl
@@ -163,7 +174,26 @@ export class TallyScene {
         </div>
       `;
     }, (root) => {
-      root.querySelector('[data-action="tally-next"]')?.addEventListener('click', () => {
+      const cache = {
+        p1: {}, p2: {}, cnt: {}, pts: {},
+        total: root.querySelector('[data-tally-total]'),
+        p1p2: root.querySelector('[data-tally-p1p2]'),
+        banner: root.querySelector('[data-tally-banner]'),
+        nextBtn: root.querySelector('[data-action="tally-next"]'),
+      };
+      for (const k of ORDER) {
+        if (this.twoPlayer) {
+          cache.p1[k] = root.querySelector(`[data-tally-p1="${k}"]`);
+          cache.p2[k] = root.querySelector(`[data-tally-p2="${k}"]`);
+        } else {
+          cache.cnt[k] = root.querySelector(`[data-tally-cnt="${k}"]`);
+        }
+        cache.pts[k] = root.querySelector(`[data-tally-pts="${k}"]`);
+      }
+      this._domCache = cache;
+      this._lastSyncSig = null;
+
+      cache.nextBtn?.addEventListener('click', () => {
         if (!this.done) return;
         this.game.audio.ensure();
         this.game.audio.pause();
@@ -171,34 +201,48 @@ export class TallyScene {
       });
     });
 
-    // 按当前跳分进度做细粒度文本更新，不重建 DOM
+    const netReady = this.game.net ? this.game.net.isReady() : false;
+    const syncSig = `${this.shown.join(',')}|${this.done}|${netReady}`;
+    if (!rebuilt && this._lastSyncSig === syncSig) return;
+    this._lastSyncSig = syncSig;
+
+    const cache = this._domCache;
+    if (!cache) return;
+
+    // 仅在跳分进度 / done / isReady 变化时更新已缓存的 DOM 节点
     for (let i = 0; i < ORDER.length; i++) {
       const k = ORDER[i];
       const val = this.shown[i];
       if (this.twoPlayer) {
         const p1 = Math.min(this.perPlayer[0][k], val);
         const p2 = Math.min(this.perPlayer[1][k], val - p1);
-        ov.updateText(`[data-tally-p1="${k}"]`, `×${p1}`);
-        ov.updateText(`[data-tally-p2="${k}"]`, `×${p2}`);
-      } else {
-        ov.updateText(`[data-tally-cnt="${k}"]`, `× ${val}`);
+        if (cache.p1[k]) cache.p1[k].textContent = `×${p1}`;
+        if (cache.p2[k]) cache.p2[k].textContent = `×${p2}`;
+      } else if (cache.cnt[k]) {
+        cache.cnt[k].textContent = `× ${val}`;
       }
-      ov.updateText(`[data-tally-pts="${k}"]`, String(val * ENEMY_TYPES[k].score));
+      if (cache.pts[k]) cache.pts[k].textContent = String(val * ENEMY_TYPES[k].score);
     }
     const shownTotal = ORDER.reduce((s, k, idx) => s + this.shown[idx] * ENEMY_TYPES[k].score, 0);
-    ov.updateText('[data-tally-total]', String(this.done ? this.total : shownTotal));
-    if (this.twoPlayer) {
-      ov.updateText('[data-tally-p1p2]', this.done
+    if (cache.total) cache.total.textContent = String(this.done ? this.total : shownTotal);
+    if (this.twoPlayer && cache.p1p2) {
+      cache.p1p2.textContent = this.done
         ? `P1 ${this.playerTotal(0)} 分 · P2 ${this.playerTotal(1)} 分`
-        : '双人战绩统计中…');
+        : '双人战绩统计中…';
     }
-    ov.updateText('[data-tally-banner]', this.clearedAll && this.done ? '★ 恭喜全关通关！ ★' : '');
-    const nextLabel = !this.done
-      ? '战果统计中…'
-      : (this.game.net
-        ? (this.game.net.isReady() ? '等待另一位玩家准备…' : '准备下一关 (Enter)')
-        : (this.clearedAll ? '返回标题 (Enter)' : '进入下一关 (Enter)'));
-    ov.updateText('[data-action="tally-next"]', nextLabel);
+    if (cache.banner) {
+      cache.banner.textContent = this.clearedAll && this.done ? '★ 恭喜全关通关！ ★' : '';
+    }
+    if (cache.nextBtn) {
+      const nextLabel = !this.done
+        ? '战果统计中…'
+        : (this.game.net
+          ? (this.clearedAll
+            ? (netReady ? '等待队友确认…' : '全关通关 · 查看战果总结 (Enter)')
+            : (netReady ? '等待另一位玩家准备…' : '准备下一关 (Enter)'))
+          : (this.clearedAll ? '返回标题 (Enter)' : '进入下一关 (Enter)'));
+      cache.nextBtn.textContent = nextLabel;
+    }
   }
 
   render(ctx) {

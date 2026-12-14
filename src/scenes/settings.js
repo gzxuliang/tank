@@ -8,6 +8,7 @@ import {
   renderLiveSceneBg, drawHd2dPanel, drawHd2dDivider, drawHd2dMenuRow,
 } from '../core/hd2d-ui.js';
 import { drawText } from '../core/text.js';
+import { flushInputs } from '../core/input.js';
 import { TitleScene } from './title.js';
 
 export class SettingsScene {
@@ -60,7 +61,7 @@ export class SettingsScene {
   update() {
     const input = this.game.input;
     this.t++;
-    if (this.editing) { input.postUpdate(); return; }
+    if (this.editing) { flushInputs(this.game); return; }
     if (input.pressed('down')) {
       this.menuIndex = (this.menuIndex + 1) % this.items.length;
       this.game.audio.hitWall();
@@ -84,7 +85,7 @@ export class SettingsScene {
         this._back();
       }
     }
-    input.postUpdate();
+    flushInputs(this.game);
   }
 
   // 保存用户名并进入标题（首次设置后继续游戏）

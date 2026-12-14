@@ -3,6 +3,28 @@ import {
   DIR_DX, DIR_DY, TANK_SIZE, FIELD_X, FIELD_Y, MAP_W, MAP_H, TILE,
 } from '../core/const.js';
 
+// 按 (sprite, color) 预缓存轮廓着色贴图，替代热路径 ctx.filter 避免 GPU 批处理打断
+const tintOverlayCache = new WeakMap();
+function getTintedOverlay(sprite, color) {
+  let byColor = tintOverlayCache.get(sprite);
+  if (byColor && byColor.has(color)) return byColor.get(color);
+  const c = document.createElement('canvas');
+  c.width = sprite.width || 32;
+  c.height = sprite.height || 32;
+  const g = c.getContext('2d');
+  g.imageSmoothingEnabled = false;
+  g.drawImage(sprite, 0, 0, c.width, c.height);
+  g.globalCompositeOperation = 'source-in';
+  g.fillStyle = color;
+  g.fillRect(0, 0, c.width, c.height);
+  if (!byColor) {
+    byColor = new Map();
+    tintOverlayCache.set(sprite, byColor);
+  }
+  byColor.set(color, c);
+  return c;
+}
+
 export class Tank {
   constructor(x, y, dir) {
     this.x = x;               // 战场局部坐标（像素，左上）
@@ -104,10 +126,13 @@ export class Tank {
 
   // 按实际尺寸贴图（关闭平滑保持高精像素锐利，巨型坦克等比放大）
   _blitSelf(ctx, img, px, py) {
-    const prev = ctx.imageSmoothingEnabled;
-    ctx.imageSmoothingEnabled = false;
-    ctx.drawImage(img, px, py, this.w, this.h);
-    ctx.imageSmoothingEnabled = prev;
+    if (ctx.imageSmoothingEnabled) {
+      ctx.imageSmoothingEnabled = false;
+      ctx.drawImage(img, px, py, this.w, this.h);
+      ctx.imageSmoothingEnabled = true;
+    } else {
+      ctx.drawImage(img, px, py, this.w, this.h);
+    }
   }
 
   render(ctx, assets, frame) {
@@ -121,26 +146,16 @@ export class Tank {
     const sprite = (this.giant && assets.tanksBig ? assets.tanksBig : assets.tanks)[this.paletteName()][this.dir][(this.treadFrame >> 3) & 1];
     const px = FIELD_X + this.x;
     const py = FIELD_Y + this.y;
+    this._blitSelf(ctx, sprite, px, py);
     if (this.hitFlash > 0) {
-      // 受击白闪
-      ctx.save();
-      try { ctx.filter = 'brightness(3)'; } catch (e) { /* 旧浏览器忽略 */ }
-      this._blitSelf(ctx, sprite, px, py);
-      ctx.restore();
+      // 受击白闪：叠加预缓存纯白轮廓，0 ctx.filter
+      this._blitSelf(ctx, getTintedOverlay(sprite, 'rgba(255, 255, 255, 0.85)'), px, py);
     } else if (this.stunTimer > 0 && ((this.stunTimer >> 2) & 1)) {
-      // 误伤定身：灰暗闪烁提示无法行动
-      ctx.save();
-      try { ctx.filter = 'saturate(0.2) brightness(1.3)'; } catch (e) { }
-      this._blitSelf(ctx, sprite, px, py);
-      ctx.restore();
+      // 误伤定身：叠加灰白闪烁轮廓提示无法行动
+      this._blitSelf(ctx, getTintedOverlay(sprite, 'rgba(218, 224, 234, 0.62)'), px, py);
     } else if (this.frozen) {
-      // 冻结淡蓝
-      ctx.save();
-      try { ctx.filter = 'saturate(0.3) brightness(1.4)'; } catch (e) { }
-      this._blitSelf(ctx, sprite, px, py);
-      ctx.restore();
-    } else {
-      this._blitSelf(ctx, sprite, px, py);
+      // 时钟冻结：叠加淡冰蓝轮廓
+      this._blitSelf(ctx, getTintedOverlay(sprite, 'rgba(136, 214, 255, 0.52)'), px, py);
     }
     // 护盾气泡
     if (this.shieldTimer > 0) {

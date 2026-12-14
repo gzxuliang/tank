@@ -7,6 +7,7 @@ import {
   renderLiveSceneBg, drawHd2dPanel, drawHd2dDivider, drawHd2dMenuRow,
 } from '../core/hd2d-ui.js';
 import { drawText } from '../core/text.js';
+import { flushInputs } from '../core/input.js';
 import { TitleScene } from './title.js';
 import { fetchTop } from '../net/leaderboard.js';
 
@@ -41,7 +42,7 @@ export class RankScene {
     if (input.pressed('start') || input.pressed('fire') || input.pressed('pause')) {
       this._back();
     }
-    input.postUpdate();
+    flushInputs(this.game);
   }
 
   _buildOverlayHtml(T) {

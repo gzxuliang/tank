@@ -23,10 +23,10 @@ export class TileMap {
     this._pendingFortify = new Set(); // 被坦克占用而暂缓恢复的围墙格子
     // 离屏缓存（首次渲染时创建）
     this._groundCache = null; this._gctx = null;
-    this._grassCache = null; this._grctx = null;
+    this._grassCaches = [null, null]; this._grassCtxs = [null, null];
+    this._waterCells = [];   // 静态水面像素坐标缓存，避免每帧扫描 676 格
     this._dirty = true;      // 地面层需重绘
-    this._dirtyGrass = true; // 草丛层需重绘
-    this._grassFrame = -1;   // 草丛缓存对应的摆动帧
+    this._dirtyGrass = true; // 草丛层需重绘（双帧缓存）
     this._atmosphereId = null; // 地面投影缓存对应的光影氛围 ID
     this._cachedAssets = null; // 缓存绑定的资源包引用（切换美术风格时自动刷新）
   }
@@ -35,10 +35,22 @@ export class TileMap {
   inMap(tx, ty) { return tx >= 0 && ty >= 0 && tx < MAP_W && ty < MAP_H; }
   cellAt(tx, ty) { return this.inMap(tx, ty) ? this.cells[this.idx(tx, ty)] : T.STEEL; }
 
+  _rebuildWaterCells() {
+    this._waterCells = [];
+    for (let ty = 0; ty < MAP_H; ty++) {
+      for (let tx = 0; tx < MAP_W; tx++) {
+        if (this.cells[this.idx(tx, ty)] === T.WATER) {
+          this._waterCells.push([FIELD_X + tx * TILE, FIELD_Y + ty * TILE]);
+        }
+      }
+    }
+  }
+
   // 加载关卡：13×13 大格字符画，每大格扩展为 2×2 小格
   loadLevel(rows) {
     this.cells.fill(T.EMPTY);
     this.brickMask.fill(0);
+    this._waterCells = [];
     this.baseAlive = true;
     this._fortified = false;
     this._pendingFortify.clear();
@@ -55,6 +67,7 @@ export class TileMap {
             const tx = bx * 2 + sx, ty = by * 2 + sy;
             this.cells[this.idx(tx, ty)] = t;
             if (t === T.BRICK) this.brickMask[this.idx(tx, ty)] = 0b1111;
+            else if (t === T.WATER) this._waterCells.push([FIELD_X + tx * TILE, FIELD_Y + ty * TILE]);
           }
         }
       }
@@ -83,13 +96,11 @@ export class TileMap {
   }
 
   _writeFortifyCell(i, on) {
-    if (on) {
-      this.cells[i] = T.STEEL;
-      this.brickMask[i] = 0;
-    } else {
-      this.cells[i] = T.BRICK;
-      this.brickMask[i] = 0b1111;
-    }
+    const nextCell = on ? T.STEEL : T.BRICK;
+    const nextMask = on ? 0 : 0b1111;
+    if (this.cells[i] === nextCell && this.brickMask[i] === nextMask) return;
+    this.cells[i] = nextCell;
+    this.brickMask[i] = nextMask;
     this._dirty = true;
   }
 
@@ -176,15 +187,22 @@ export class TileMap {
     return { result: null };
   }
 
-  // 找道具生成点：随机空格（战场局部坐标，返回像素）
+  // 找道具生成点：检查完整 2×2（4 个 8×8 小格）均为空地且不压基地，防止半身嵌墙/水
   randomEmptySpot(rand) {
-    for (let tries = 0; tries < 50; tries++) {
+    const isSpotClear = (tx, ty) => {
+      if (tx + 1 >= BASE_TX && tx <= BASE_TX + 1 && ty + 1 >= BASE_TY && ty <= BASE_TY + 1) return false;
+      for (let dy = 0; dy <= 1; dy++) {
+        for (let dx = 0; dx <= 1; dx++) {
+          const c = this.cellAt(tx + dx, ty + dy);
+          if (c !== T.EMPTY && c !== T.GRASS) return false;
+        }
+      }
+      return true;
+    };
+    for (let tries = 0; tries < 60; tries++) {
       const tx = 1 + Math.floor(rand() * (MAP_W - 4));
       const ty = 1 + Math.floor(rand() * (MAP_H - 4));
-      const c = this.cellAt(tx, ty);
-      if (c === T.EMPTY || c === T.GRASS) {
-        return { x: tx * TILE, y: ty * TILE };
-      }
+      if (isSpotClear(tx, ty)) return { x: tx * TILE, y: ty * TILE };
     }
     return { x: 6 * TILE, y: 12 * TILE };
   }
@@ -193,7 +211,8 @@ export class TileMap {
   _ensureCaches() {
     if (this._groundCache) return;
     [this._groundCache, this._gctx] = createLayer(FIELD_SIZE, FIELD_SIZE);
-    [this._grassCache, this._grctx] = createLayer(FIELD_SIZE, FIELD_SIZE);
+    [this._grassCaches[0], this._grassCtxs[0]] = createLayer(FIELD_SIZE, FIELD_SIZE);
+    [this._grassCaches[1], this._grassCtxs[1]] = createLayer(FIELD_SIZE, FIELD_SIZE);
   }
 
   // 地面静态层：先铺冰面与右下偏移伪 3D 长投影，再叠砖墙/钢墙/基地（氛围切换时自动重建）
@@ -239,13 +258,15 @@ export class TileMap {
     blit(g, this.baseAlive ? assets.base : assets.baseDead, bx, by);
   }
 
-  _rebuildGrass(assets, sway) {
-    const g = this._grctx;
-    g.clearRect(0, 0, FIELD_SIZE, FIELD_SIZE);
-    for (let ty = 0; ty < MAP_H; ty++) {
-      for (let tx = 0; tx < MAP_W; tx++) {
-        if (this.cells[this.idx(tx, ty)] === T.GRASS) {
-          blit(g, assets.grass[(tx + ty + sway) & 1], tx * TILE, ty * TILE);
+  _rebuildGrass(assets) {
+    for (let sway = 0; sway <= 1; sway++) {
+      const g = this._grassCtxs[sway];
+      g.clearRect(0, 0, FIELD_SIZE, FIELD_SIZE);
+      for (let ty = 0; ty < MAP_H; ty++) {
+        for (let tx = 0; tx < MAP_W; tx++) {
+          if (this.cells[this.idx(tx, ty)] === T.GRASS) {
+            blit(g, assets.grass[(tx + ty + sway) & 1], tx * TILE, ty * TILE);
+          }
         }
       }
     }
@@ -264,24 +285,21 @@ export class TileMap {
       this._dirty = false;
       this._atmosphereId = atm.id;
     }
-    // 水面先于墙体长投影绘制，使邻格砖/钢阴影自然落于水面边缘
+    // 水面先于墙体长投影绘制，使邻格砖/钢阴影自然落于水面边缘（仅遍历缓存水面坐标）
     const waterFrame = (frame >> 5) & 1;
-    for (let ty = 0; ty < MAP_H; ty++) {
-      for (let tx = 0; tx < MAP_W; tx++) {
-        if (this.cells[this.idx(tx, ty)] === T.WATER) {
-          const wx = FIELD_X + tx * TILE, wy = FIELD_Y + ty * TILE;
-          blit(ctx, assets.water[waterFrame], wx, wy);
-          if (atm.waterTint) {
-            ctx.fillStyle = atm.waterTint;
-            ctx.fillRect(wx, wy, TILE, TILE);
-          }
-        }
+    const waterTex = assets.water[waterFrame];
+    for (let i = 0; i < this._waterCells.length; i++) {
+      const [wx, wy] = this._waterCells[i];
+      blit(ctx, waterTex, wx, wy);
+      if (atm.waterTint) {
+        ctx.fillStyle = atm.waterTint;
+        ctx.fillRect(wx, wy, TILE, TILE);
       }
     }
     ctx.drawImage(this._groundCache, FIELD_X, FIELD_Y, FIELD_SIZE, FIELD_SIZE);
   }
 
-  // 草丛在坦克之上绘制，形成遮挡
+  // 草丛在坦克之上绘制，形成遮挡（预烘焙双帧缓存，不再每 64 帧重建）
   renderGrass(ctx, assets, frame) {
     this._ensureCaches();
     if (this._cachedAssets !== assets) {
@@ -289,12 +307,11 @@ export class TileMap {
       this._dirtyGrass = true;
       this._cachedAssets = assets;
     }
-    const sway = (frame >> 6) & 1;
-    if (this._dirtyGrass || this._grassFrame !== sway) {
-      this._rebuildGrass(assets, sway);
+    if (this._dirtyGrass) {
+      this._rebuildGrass(assets);
       this._dirtyGrass = false;
-      this._grassFrame = sway;
     }
-    ctx.drawImage(this._grassCache, FIELD_X, FIELD_Y, FIELD_SIZE, FIELD_SIZE);
+    const sway = (frame >> 6) & 1;
+    ctx.drawImage(this._grassCaches[sway], FIELD_X, FIELD_Y, FIELD_SIZE, FIELD_SIZE);
   }
 }

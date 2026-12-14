@@ -6,6 +6,7 @@ import { getUiThemeTokens } from '../core/ui-theme.js';
 import { escHtml } from '../core/ui-overlay.js';
 import { renderLiveSceneBg, drawHd2dPanel, drawHd2dDivider } from '../core/hd2d-ui.js';
 import { drawText } from '../core/text.js';
+import { flushInputs } from '../core/input.js';
 import { GameScene } from './game.js';
 
 const CLOSE_FRAMES = 20;
@@ -41,7 +42,7 @@ export class IntroScene {
         this.game.engine.changeScene(new GameScene(this.game, this.stageIndex, CLOSE_FRAMES));
       }
     }
-    this.game.input.postUpdate();
+    flushInputs(this.game);
   }
 
   _syncOverlay() {

@@ -9,6 +9,7 @@ import { escHtml } from '../core/ui-overlay.js';
 import { drawHd2dPanel, drawHd2dDivider } from '../core/hd2d-ui.js';
 import { drawText } from '../core/text.js';
 import { blit, createLayer } from '../core/assets.js';
+import { flushInputs } from '../core/input.js';
 import { World } from '../game/world.js';
 import { TallyScene } from './tally.js';
 import { GameOverScene } from './gameover.js';
@@ -157,7 +158,7 @@ export class GameScene {
       return;
     }
     const tk = getUiThemeTokens(this.game.uiTheme);
-    const canPause = !this.session || this.game.net?.slot === 0;
+    const canPause = !this.session || this.game.net?.slot === (this.game.net?.pauseOwner ?? 0);
     const key = `game-pause:${this.paused}:${reconnecting}:${canPause}:${this.stageIndex}`;
 
     ov.show(tk.id, key, () => {
@@ -181,10 +182,14 @@ export class GameScene {
     }, (root) => {
       root.querySelector('[data-action="resume-game"]')?.addEventListener('click', () => {
         this.game.audio.ensure();
-        if (this.session) this.game.net.togglePause();
-        else this.paused = false;
         this.game.audio.pause();
-        ov.hide();
+        if (this.session) {
+          // 联机等服务端广播 pause=false 后由 _syncOverlay 自然隐藏，避免提前 hide 引起闪烁
+          this.game.net.togglePause();
+        } else {
+          this.paused = false;
+          ov.hide();
+        }
       });
     });
   }
@@ -195,20 +200,19 @@ export class GameScene {
 
     if (this.curtain > 0) {
       this.curtain--;
-      input.postUpdate();
-      this.game.inputs[1].postUpdate();
+      flushInputs(this.game);
       return;
     }
 
-    // 本地模式直接暂停；联网只允许 P1 请求服务器暂停，双方仍持续收发快照。
-    const canPause = !this.session || this.game.net.slot === 0;
+    // 本地模式直接暂停；联网只允许当前暂停权席位请求服务器暂停，双方仍持续收发快照。
+    const canPause = !this.session || this.game.net?.slot === (this.game.net?.pauseOwner ?? 0);
     if (input.pressed('pause') && canPause) {
       if (this.session) this.game.net.togglePause();
       else this.paused = !this.paused;
       this.game.audio.pause();
     }
     if (this.paused && !this.session) {
-      input.postUpdate();
+      flushInputs(this.game);
       return;
     }
 
@@ -218,8 +222,7 @@ export class GameScene {
     } else {
       this.world.update(this.game.inputs.slice(0, this.world.playerCount));
     }
-    input.postUpdate();
-    this.game.inputs[1].postUpdate();
+    flushInputs(this.game);
 
     // 联网场景由服务器 phase 消息切换；本地模式沿用世界状态切换。
     if (!this.session && this.world.state === 'clear' && this.world.stateTimer <= 0) {

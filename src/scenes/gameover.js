@@ -3,11 +3,23 @@ import { LOGICAL_W } from '../core/const.js';
 import { getAtmosphere } from '../core/atmosphere.js';
 import { getUiThemeTokens } from '../core/ui-theme.js';
 import { escHtml } from '../core/ui-overlay.js';
-import { renderLiveSceneBg, drawHd2dPanel, drawHd2dDivider } from '../core/hd2d-ui.js';
+import { renderLiveSceneBg, drawHd2dPanel, drawHd2dDivider, drawGlowSprite } from '../core/hd2d-ui.js';
 import { drawText } from '../core/text.js';
 import { blit } from '../core/assets.js';
+import { flushInputs } from '../core/input.js';
 import { TitleScene } from './title.js';
 import { submitScore } from '../net/leaderboard.js';
+
+const baseDeadUrlCache = new Map();
+
+function getBaseDeadDataUrl(game) {
+  const styleId = game.artStyle || 'default';
+  if (baseDeadUrlCache.has(styleId)) return baseDeadUrlCache.get(styleId);
+  const sprite = game.assets?.baseDead;
+  const url = (sprite && typeof sprite.toDataURL === 'function') ? sprite.toDataURL() : '';
+  if (url) baseDeadUrlCache.set(styleId, url);
+  return url;
+}
 
 export class GameOverScene {
   constructor(game, stageIndex, reason) {
@@ -18,11 +30,13 @@ export class GameOverScene {
     this.readyRequested = false;
     this.retryAt = 0;
     this.newRecord = game.commitHiScore();
-    // 上传排行榜（每个名字保留最佳成绩；失败仅影响提示行）
-    this.upload = null;      // null(不上传) | sending | ok | fail
+    // 上传排行榜（每个名字保留最佳成绩；失败仅影响提示行；同 phaseId 重连不重复提交）
+    this.upload = null;      // null(不上传) | sending | ok | fail | skipped
     this.uploadRank = null;
     this.uploadImproved = false;
-    if (game.score > 0) {
+    const alreadySubmitted = game.net?.hasSubmittedScoreForPhase?.();
+    if (game.score > 0 && !alreadySubmitted) {
+      game.net?.markScoreSubmittedForPhase?.();
       this.upload = 'sending';
       submitScore({
         name: game.username, score: game.score,
@@ -31,6 +45,8 @@ export class GameOverScene {
         if (r) { this.upload = 'ok'; this.uploadRank = r.rank; this.uploadImproved = !!r.improved; }
         else this.upload = 'fail';
       });
+    } else if (alreadySubmitted) {
+      this.upload = 'skipped';
     }
   }
 
@@ -69,7 +85,7 @@ export class GameOverScene {
       if (input.pressed('pause')) {
         this._returnTitle();
       }
-      input.postUpdate();
+      flushInputs(this.game);
       return;
     }
     if (this.t > 40 && (input.pressed('start') || input.pressed('fire'))) {
@@ -79,7 +95,7 @@ export class GameOverScene {
     if (this.t > 60 * 12) {
       this._returnTitle();
     }
-    input.postUpdate();
+    flushInputs(this.game);
   }
 
   _leaveNet() {
@@ -97,6 +113,7 @@ export class GameOverScene {
       return { text: '未进入榜单前 100 名', color: null };
     }
     if (this.upload === 'fail') return { text: '排行榜上传失败', color: '#c43a2b' };
+    if (this.upload === 'skipped') return { text: '已记录本局成绩（重连不重复上传）', color: null };
     return { text: '本次得分为 0，未上传排行榜', color: null };
   }
 
@@ -107,13 +124,11 @@ export class GameOverScene {
     const isNet = !!this.game.net;
     const netReady = isNet && this.game.net.isReady();
     const hint = this._uploadHint();
-    const baseDeadSprite = this.game.assets?.baseDead;
-    const baseDeadUrl = (this.reason === 'base' && baseDeadSprite && typeof baseDeadSprite.toDataURL === 'function')
-      ? baseDeadSprite.toDataURL() : '';
-    const key = `gameover:${this.stageIndex}:${this.reason}:${this.game.score}:${this.newRecord}:${this.upload}:${this.uploadRank}:${this.uploadImproved}:${isNet}:${netReady}:${this.readyRequested}`;
+    const key = `gameover:${this.stageIndex}:${this.reason}:${this.game.score}:${this.newRecord}:${this.upload}:${this.uploadRank}:${this.uploadImproved}:${isNet}:${netReady}:${this.readyRequested}:${this.game.artStyle}`;
 
     ov.show(tk.id, key, () => {
       const reasonText = this.reason === 'base' ? '基地司令部被摧毁！' : '己方坦克全灭！';
+      const baseDeadUrl = this.reason === 'base' ? getBaseDeadDataUrl(this.game) : '';
       const iconHtml = baseDeadUrl
         ? `<img src="${baseDeadUrl}" alt="" style="width:36px;height:36px;image-rendering:pixelated;">`
         : '';
@@ -196,11 +211,7 @@ export class GameOverScene {
         ctx.save();
         ctx.globalCompositeOperation = 'lighter';
         const pulse = 0.8 + 0.2 * Math.sin(frame * 0.1);
-        const eg = ctx.createRadialGradient(rx + 8, ry + 10, 1, rx + 8, ry + 10, 16);
-        eg.addColorStop(0, `rgba(255, 96, 42, ${(0.38 * pulse).toFixed(2)})`);
-        eg.addColorStop(1, 'rgba(255, 48, 16, 0)');
-        ctx.fillStyle = eg;
-        ctx.fillRect(rx - 8, ry - 6, 32, 32);
+        drawGlowSprite(ctx, 'emberBase', rx + 8, ry + 10, 16, 0.38 * pulse);
         ctx.restore();
         blit(ctx, this.game.assets.baseDead, rx, ry);
       }

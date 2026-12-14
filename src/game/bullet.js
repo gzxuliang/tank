@@ -15,6 +15,8 @@ export class Bullet {
     const m = owner.muzzle();
     this.x = m.x; // 中心点，战场局部坐标
     this.y = m.y;
+    this.prevX = this.x;
+    this.prevY = this.y;
     this.alive = true;
   }
 
@@ -32,6 +34,8 @@ export class Bullet {
   }
 
   update(world) {
+    this.prevX = this.x;
+    this.prevY = this.y;
     this.ageFrames = (this.ageFrames || 0) + 1;
     // 分段步进，防止高速穿透
     const steps = Math.ceil(this.speed);
@@ -85,7 +89,7 @@ export class Bullet {
         if (this._overlapsAt(ox, oy)) {
           if (this.big) {
             world.enemyHit(e, this, 2); // 导弹直击 2 点伤害
-            world.shellBlast(this);
+            world.shellBlast(this, e);
           } else {
             world.bulletExplode(this, false);
             world.enemyHit(e, this);

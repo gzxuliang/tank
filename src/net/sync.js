@@ -23,6 +23,8 @@ export function applyMap(tilemap, msg) {
   for (let i = 0; i < mask.length; i++) tilemap.brickMask[i] = mask.charCodeAt(i);
   tilemap.baseAlive = msg.baseAlive;
   tilemap._dirty = true; // 触发地面层缓存重绘
+  tilemap._dirtyGrass = true;
+  tilemap._rebuildWaterCells?.();
 }
 
 // ---- 世界快照 ----
@@ -50,7 +52,7 @@ export function serializeWorld(world, extra = {}) {
       big: b.big ? 1 : 0,
       own: b.ownerId ?? (b.owner && b.owner.id), fs: b.clientFireSeq, fe: b.clientFireEpoch,
     })),
-    pu: world.powerups.map((p) => ({ id: p.id, x: p.x, y: p.y, type: p.type })),
+    pu: world.powerups.map((p) => ({ id: p.id, x: p.x, y: p.y, type: p.type, tm: p.timer })),
     lv: [...world.lives],
     ks: world.killStats.map((k) => ({ ...k })),
     sc: world.game.score,
@@ -71,7 +73,7 @@ const SNAP_BUFFER_MAX = 30;
 // 活动中的坦克始终由快照缓冲平滑显示，不能因为丢了一份快照就直接跳到最新坐标；
 // 阵亡/重生（alive=false 或 spawnTimer>0）才立即落位。
 // 缺省（无 selfSlot，测试直用）时行为不变
-export function pushSnapshot(world, snap, selfSlot) {
+export function pushSnapshot(world, snap, selfSlot, retiredFires = null) {
   world.state = snap.st;
   world.stateTimer = snap.stT;
   world.overReason = snap.oR;
@@ -86,7 +88,7 @@ export function pushSnapshot(world, snap, selfSlot) {
   syncPlayers(world, snap.pl, selfSlot);
   syncEnemies(world, snap.en);
   const self = selfSlot === undefined ? null : world.players.find((p) => p.slot === selfSlot);
-  syncBullets(world, snap.bu, self && self.id);
+  syncBullets(world, snap.bu, self && self.id, retiredFires);
   syncPowerups(world, snap.pu);
 
   // 视觉事件：爆炸/飘字在客机本地重建（粒子本地生成）
@@ -138,8 +140,11 @@ export function interpolateTo(world, renderHf, selfSlot) {
     if (p.id === selfId) continue;
     const s0 = findIn(f0.snap.pl, p.id), s1 = findIn(f1.snap.pl, p.id);
     if (!s0 && !s1) continue;
-    if (!s0) { p.x = s1.x; p.y = s1.y; continue; } // 出生：直接用最近帧
-    if (!s1) continue;                             // 已死亡（实体即将被瞬时应用删除）
+    // 出生/复活/死亡状态下直接落位，不从死亡位置滑翔到出生点
+    if (!s0 || !s0.alive || !s1 || !s1.alive || s1.spT > 0 || !p.alive || p.spawnTimer > 0) {
+      if (s1) { p.x = s1.x; p.y = s1.y; }
+      continue;
+    }
     p.x = s0.x + (s1.x - s0.x) * t;
     p.y = s0.y + (s1.y - s0.y) * t;
   }
@@ -174,11 +179,11 @@ export function interpolateTo(world, renderHf, selfSlot) {
 }
 
 // 记录快照目标坐标；自己的活动坦克不直接改物理位置。
-// 位置主要由快照缓冲插值每帧写入；死亡/出生动画（smooth 且 noSnap=false）或
-// 与权威位置相差超过 24px（瞬移/复活）时直接落位，避免长距离滑翔。
+// 位置主要由快照缓冲插值每帧写入；死亡/出生动画（smooth 且 noSnap=false）直接落位，
+// 避免近距离复活时从死亡位置滑翔到出生点。
 function lerpEntity(e, x, y, smooth, noSnap) {
   if (smooth) {
-    if (!noSnap && (e.x === undefined || Math.abs(e.x - x) > 24 || Math.abs(e.y - y) > 24)) {
+    if (!noSnap || e.x === undefined) {
       e.x = x; e.y = y;
     }
   } else {
@@ -228,10 +233,15 @@ function syncEnemies(world, list) {
   world.enemies = world.enemies.filter((e) => list.some((s) => s.id === e.id));
 }
 
-function syncBullets(world, list, selfId) {
+function syncBullets(world, list, selfId, retiredFires = null) {
   for (const s of list) {
     let b = world.bullets.find((bu) => bu.id === s.id);
     if (!b) {
+      // 同一颗自己本地已提前碰撞销毁的预测子弹：在服务端快照同步跟上时不再“复活”
+      if (retiredFires && s.own === selfId && typeof s.fs === 'number' && typeof s.fe === 'number' &&
+          retiredFires.has(`${s.fe}:${s.fs}`)) {
+        continue;
+      }
       // 只有同一射手、同一连接代次和同一开火编号才能接管预测子弹。
       b = s.own === selfId && typeof s.fs === 'number' && typeof s.fe === 'number'
         ? world.bullets.find((lb) => lb.localPredicted && lb.ownerId === selfId &&
@@ -270,6 +280,7 @@ function syncPowerups(world, list) {
       world.powerups.push(p);
     }
     p.x = s.x; p.y = s.y; p.type = s.type;
+    if (typeof s.tm === 'number') p.timer = s.tm;
   }
   world.powerups = world.powerups.filter((p) => list.some((s) => s.id === p.id));
 }

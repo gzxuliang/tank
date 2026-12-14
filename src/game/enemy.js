@@ -23,6 +23,7 @@ export class Enemy extends Tank {
     this.rand = rand;
     this.spawnTimer = 32;
     this.dirTimer = 0;
+    this._blockedDir = -1;
     this.fireTimer = 60 + Math.floor(rand() * 80);
     this.maxBullets = 1;
   }
@@ -34,8 +35,8 @@ export class Enemy extends Tank {
     return this.type;
   }
 
-  // AI：倾向朝基地方向推进，定期换向，随机开火
-  _pickDir(world) {
+  // AI：倾向朝基地方向推进，定期换向，随机开火；撞墙时排除当前阻挡方向避免原地抖动
+  _pickDir(world, blockedDir = -1) {
     const r = this.rand();
     let d;
     if (r < 0.45) {
@@ -48,6 +49,10 @@ export class Enemy extends Tank {
     } else {
       d = Math.floor(this.rand() * 4);
     }
+    if (blockedDir >= 0 && d === blockedDir) {
+      const alts = [0, 1, 2, 3].filter((cand) => cand !== blockedDir);
+      d = alts[Math.floor(this.rand() * alts.length)];
+    }
     this.setDir(d, world);
     this.dirTimer = 30 + Math.floor(this.rand() * 90);
   }
@@ -58,12 +63,18 @@ export class Enemy extends Tank {
     if (this.frozen) { this.moving = false; return; }
 
     this.dirTimer--;
-    if (this.dirTimer <= 0) this._pickDir(world);
+    if (this.dirTimer <= 0) {
+      this._pickDir(world, this._blockedDir);
+      this._blockedDir = -1;
+    }
 
     const moved = this.tryMove(world);
     if (!moved) {
-      // 被挡住：尽快换向
+      // 被挡住：记录阻挡方向并尽快换向
+      this._blockedDir = this.dir;
       if (this.dirTimer > 12) this.dirTimer = 12;
+    } else {
+      this._blockedDir = -1;
     }
 
     this.fireTimer--;

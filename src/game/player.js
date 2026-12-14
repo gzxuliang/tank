@@ -41,9 +41,9 @@ export class Player extends Tank {
     this.size = this.giant ? GIANT_SIZE : TANK_SIZE;
   }
 
-  // 蘑菇：变大成 GIANT_SIZE，撞碎砖块；不叠加护盾/速度（保持普通移速）
+  // 蘑菇：变大成 GIANT_SIZE，撞碎砖块；不叠加护盾/速度（保持普通移速）；成功返回 true
   becomeGiant(world) {
-    if (this.giant) return;
+    if (this.giant) return false;
     const d = GIANT_SIZE - this.size; // 需要多占的边长
     // 候选落点：优先保持中心，退化到各偏移；砖墙不算障碍（会撞碎）
     for (const ox of [-d / 2, 0, -d]) {
@@ -55,9 +55,10 @@ export class Player extends Tank {
         this.giant = true;
         this._applyGiantState();
         world._smashBricks(this);
-        return;
+        return true;
       }
     }
+    return false;
   }
 
   // 巨型被敌方击中：缩回普通大小（不致死，马力欧蘑菇规则），附短暂无敌
@@ -126,6 +127,8 @@ export class Player extends Tank {
 
   die(world) {
     this.alive = false;
+    this.moving = false;
+    this.slideTimer = 0;
     this.level = 0;
     this._applyLevel();
     // 阵亡后复活为普通大小
@@ -138,6 +141,8 @@ export class Player extends Tank {
     this.x = x; this.y = y;
     this.dir = 0;
     this.alive = true;
+    this.moving = false;
+    this.slideTimer = 0;
     this.spawnTimer = 32;
     this.shieldTimer = SPAWN_SHIELD_TIME;
     this.stunTimer = 0;
