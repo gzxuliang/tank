@@ -1,35 +1,97 @@
 // 战斗场景：世界编排 + HUD + 暂停 + 幕帘转场
 // 单人/本地双人：直接驱动 World；联网模式由 net/session.js 接管输入与快照
 import {
-  LOGICAL_W, LOGICAL_H, HUD_X, FIELD_X, FIELD_Y, FIELD_SIZE,
+  LOGICAL_W, LOGICAL_H, SCALE, HUD_X, FIELD_X, FIELD_Y, FIELD_SIZE,
 } from '../core/const.js';
+import { getAtmosphere } from '../core/atmosphere.js';
+import { getUiThemeTokens } from '../core/ui-theme.js';
+import { escHtml } from '../core/ui-overlay.js';
+import { drawHd2dPanel, drawHd2dDivider } from '../core/hd2d-ui.js';
 import { drawText } from '../core/text.js';
 import { blit, createLayer } from '../core/assets.js';
 import { World } from '../game/world.js';
 import { TallyScene } from './tally.js';
 import { GameOverScene } from './gameover.js';
 
-// 静态背景离屏缓存：边框渐变、战场底色、微网格、HUD 面板只画一次
-let bgCache = null;
-function getBackground() {
-  if (bgCache) return bgCache;
+// 确定性伪随机数（仅用于静态地形装饰纹理，绝不影响 World 玩法随机数）
+function makeVisualRand(seed) {
+  let s = seed;
+  return () => {
+    s = (s * 16807) % 2147483647;
+    return s / 2147483647;
+  };
+}
+
+// 静态背景离屏缓存（按光影氛围 ID 缓存）：外框渐变、HD-2D 草地纹理、石板古道、野花与 HUD 面板
+const bgCache = new Map();
+export function getBackground(atmosphereId) {
+  const atm = getAtmosphere(atmosphereId);
+  if (bgCache.has(atm.id)) return bgCache.get(atm.id);
+
   const [c, g] = createLayer(LOGICAL_W, LOGICAL_H);
 
-  // 现代深色边框（纵向渐变）
+  // 1. 氛围色调外框（纵向渐变）
   const bg = g.createLinearGradient(0, 0, 0, LOGICAL_H);
-  bg.addColorStop(0, '#3d4454');
-  bg.addColorStop(1, '#222734');
+  bg.addColorStop(0, atm.frameTop);
+  bg.addColorStop(1, atm.frameBottom);
   g.fillStyle = bg;
   g.fillRect(0, 0, LOGICAL_W, LOGICAL_H);
 
-  // 战场：径向渐变的深蓝黑底 + 微网格 + 细描边
+  // 2. 战场地面：草地底色 + 微粒草丛纹理 + 石板古道 + 微弱野花点缀
   const fx = FIELD_X, fy = FIELD_Y, fs = FIELD_SIZE;
-  const fg = g.createRadialGradient(fx + fs / 2, fy + fs / 2, 24, fx + fs / 2, fy + fs / 2, fs * 0.72);
-  fg.addColorStop(0, '#151b26');
-  fg.addColorStop(1, '#090c12');
-  g.fillStyle = fg;
+  g.fillStyle = atm.grass;
   g.fillRect(fx, fy, fs, fs);
-  g.strokeStyle = 'rgba(255,255,255,0.035)';
+
+  const R = makeVisualRand(9);
+  for (let i = 0; i < 360; i++) {
+    const x = fx + ((R() * fs) | 0);
+    const y = fy + ((R() * fs) | 0);
+    g.fillStyle = R() < 0.5 ? atm.grass2 : atm.grass3;
+    g.fillRect(x, y, 1, 1 + (R() < 0.35 ? 1 : 0));
+  }
+
+  // 底部巡逻石板路（第 12 大行）
+  for (let col = 0; col < 13; col++) {
+    const px = fx + col * 16;
+    const py = fy + 12 * 16;
+    g.fillStyle = atm.pave;
+    g.fillRect(px, py + 1, 16, 14);
+    g.fillStyle = atm.pave2;
+    g.fillRect(px, py + 1, 16, 1);
+    g.fillRect(px + ((col * 5) % 8) + 3, py + 1, 1, 14);
+    g.fillStyle = atm.paveH;
+    g.fillRect(px + 2, py + 3, 4, 1);
+    g.fillRect(px + 9, py + 9, 4, 1);
+  }
+
+  // 纵贯石板古道（避开基地内侧，强化纵深感）
+  for (let row = 5; row <= 11; row++) {
+    for (const col of [4, 8]) {
+      const px = fx + col * 16;
+      const py = fy + row * 16;
+      g.fillStyle = atm.pave;
+      g.fillRect(px + 2, py, 12, 16);
+      g.fillStyle = atm.pave2;
+      g.fillRect(px + 2, py + 7, 12, 1);
+      g.fillStyle = atm.paveH;
+      g.fillRect(px + 4, py + 2, 3, 1);
+      g.fillRect(px + 8, py + 10, 3, 1);
+    }
+  }
+
+  // 微弱野花点缀（避开最底行石板路）
+  const F = makeVisualRand(77);
+  for (let i = 0; i < 18; i++) {
+    const x = fx + 2 + ((F() * (fs - 5)) | 0);
+    const y = fy + 2 + ((F() * (11 * 16 - 4)) | 0);
+    g.fillStyle = atm.flowers[0];
+    g.fillRect(x, y, 1, 1);
+    g.fillStyle = atm.flowers[1];
+    g.fillRect(x + 1, y, 1, 1);
+  }
+
+  // 极淡战术网格与战场外框细线
+  g.strokeStyle = 'rgba(255,255,255,0.03)';
   g.lineWidth = 0.4;
   g.beginPath();
   for (let i = 1; i < 13; i++) {
@@ -37,20 +99,20 @@ function getBackground() {
     g.moveTo(fx, fy + i * 16); g.lineTo(fx + fs, fy + i * 16);
   }
   g.stroke();
-  g.strokeStyle = 'rgba(255,255,255,0.09)';
+  g.strokeStyle = atm.fieldBorder;
   g.lineWidth = 0.8;
   g.strokeRect(fx - 0.4, fy - 0.4, fs + 0.8, fs + 0.8);
 
-  // HUD 面板（比内容略宽，保证 6 位数字与图标都在框内）
-  g.fillStyle = 'rgba(13,17,24,0.75)';
+  // 3. HUD 面板（比内容略宽，保证 6 位数字与图标都在框内）
+  g.fillStyle = atm.hudBg;
   g.beginPath();
   g.roundRect(HUD_X - 6, 5, LOGICAL_W - HUD_X + 5, LOGICAL_H - 10, 3);
   g.fill();
-  g.strokeStyle = 'rgba(255,255,255,0.08)';
+  g.strokeStyle = atm.hudBorder;
   g.lineWidth = 0.6;
   g.stroke();
 
-  bgCache = c;
+  bgCache.set(atm.id, c);
   return c;
 }
 
@@ -62,9 +124,12 @@ export class GameScene {
     this.paused = false;
     this.world = null;
     this.session = null; // 联网镜像会话，本地模式为 null
+    this.atmToastTimer = 0;
+    this.atmToastName = '';
   }
 
   enter() {
+    this.game.uiOverlay?.hide();
     this.world = new World(this.game, this.stageIndex);
     // 联网模式：两端都只做本地预测与快照渲染，完整游戏逻辑由服务器运行。
     if (this.game.net) {
@@ -72,10 +137,61 @@ export class GameScene {
     }
   }
 
+  exit() {
+    this.game.uiOverlay?.hide();
+  }
+
+  onAtmosphereChange(id) {
+    this.atmToastName = getAtmosphere(id).name;
+    this.atmToastTimer = 110;
+  }
+
   onHitstop() { /* 联网权威逻辑在服务器上继续推进；浏览器无需代发快照。 */ }
+
+  _syncOverlay() {
+    const ov = this.game.uiOverlay;
+    if (!ov || !ov.enabled) return;
+    const reconnecting = !!(this.session && this.game.net?.status === 'reconnecting');
+    if (!this.paused && !reconnecting) {
+      ov.hide();
+      return;
+    }
+    const tk = getUiThemeTokens(this.game.uiTheme);
+    const canPause = !this.session || this.game.net?.slot === 0;
+    const key = `game-pause:${this.paused}:${reconnecting}:${canPause}:${this.stageIndex}`;
+
+    ov.show(tk.id, key, () => {
+      const title = reconnecting && !this.paused ? '连接中断' : '游戏暂停';
+      const desc = reconnecting
+        ? '网络暂时中断，正在自动重连同步进度…'
+        : (canPause ? '战斗已暂停，按 P 键或点击下方按钮继续作战' : '房主已暂停游戏，请稍候…');
+      const resumeBtn = (this.paused && canPause)
+        ? `<button type="button" class="${tk.cta}" data-action="resume-game" style="width:100%;">继续游戏 (P)</button>`
+        : '';
+      return `
+        <div class="ui-pause-scrim">
+          <div class="${tk.card}" style="width:380px;padding:24px 26px;text-align:center;display:flex;flex-direction:column;gap:14px;">
+            <div style="font-size:11px;font-weight:800;letter-spacing:2.5px;color:${tk.muted};">STAGE ${String(this.stageIndex + 1).padStart(2, '0')}</div>
+            <div style="font-size:28px;font-weight:900;color:${tk.accent};">${escHtml(title)}</div>
+            <div style="font-size:13px;font-weight:700;color:${tk.muted};">${escHtml(desc)}</div>
+            ${resumeBtn}
+          </div>
+        </div>
+      `;
+    }, (root) => {
+      root.querySelector('[data-action="resume-game"]')?.addEventListener('click', () => {
+        this.game.audio.ensure();
+        if (this.session) this.game.net.togglePause();
+        else this.paused = false;
+        this.game.audio.pause();
+        ov.hide();
+      });
+    });
+  }
 
   update() {
     const input = this.game.input;
+    if (this.atmToastTimer > 0) this.atmToastTimer--;
 
     if (this.curtain > 0) {
       this.curtain--;
@@ -118,8 +234,8 @@ export class GameScene {
   }
 
   render(ctx) {
-    // 静态背景（离屏缓存，一帧一次贴图）
-    ctx.drawImage(getBackground(), 0, 0, LOGICAL_W, LOGICAL_H);
+    // 静态背景（按光影氛围 ID 离屏缓存，切换氛围时即时刷新）
+    ctx.drawImage(getBackground(this.game.atmosphere), 0, 0, LOGICAL_W, LOGICAL_H);
 
     this.world.render(ctx);
 
@@ -139,18 +255,29 @@ export class GameScene {
     }
     blit(ctx, A.flagIcon, CX - 9, 196);
 
-    // 暂停遮罩
-    if (this.paused) {
-      ctx.fillStyle = 'rgba(0,0,0,0.55)';
+    // 暂停遮罩 + 主题悬浮暂停卡（或 Canvas 兜底卡片）
+    const atm = getAtmosphere(this.game.atmosphere);
+    this._syncOverlay();
+    if (this.paused && !this.game.uiOverlay?.isActive) {
+      ctx.fillStyle = 'rgba(6, 5, 14, 0.52)';
       ctx.fillRect(FIELD_X, FIELD_Y, FIELD_SIZE, FIELD_SIZE);
+      const pcx = FIELD_X + FIELD_SIZE / 2;
+      const pcy = FIELD_Y + FIELD_SIZE / 2;
+      drawHd2dPanel(ctx, pcx - 56, pcy - 26, 112, 52, atm);
+      drawHd2dDivider(ctx, pcx - 40, pcy + 4, 80, atm);
     }
-    // 幕帘开启动画
+    // 幕帘开启动画（与 IntroScene 氛围幕帘及细金边线无缝衔接）
     if (this.curtain > 0) {
       const p = this.curtain / 20;
       const h = Math.round((LOGICAL_H / 2) * p);
-      ctx.fillStyle = '#000000';
+      ctx.fillStyle = atm.sceneBg[0];
       ctx.fillRect(0, 0, LOGICAL_W, h);
       ctx.fillRect(0, LOGICAL_H - h, LOGICAL_W, h);
+      if (h > 1) {
+        ctx.fillStyle = atm.accent || '#f8c820';
+        ctx.fillRect(0, h - 1, LOGICAL_W, 1);
+        ctx.fillRect(0, LOGICAL_H - h, LOGICAL_W, 1);
+      }
     }
   }
 
@@ -187,18 +314,47 @@ export class GameScene {
     // 飘字
     w.renderText(dctx);
 
-    if (this.paused) {
-      drawText(dctx, '暂 停', FIELD_X + FIELD_SIZE / 2, FIELD_Y + FIELD_SIZE / 2 - 10, {
-        size: 14, align: 'center', color: '#f8c820', glow: '#a06810',
-      });
-      drawText(dctx, '按 P 继续', FIELD_X + FIELD_SIZE / 2, FIELD_Y + FIELD_SIZE / 2 + 12, {
-        size: 7, align: 'center', color: '#c0c0c0', shadow: null,
-      });
+    if (!this.game.uiOverlay?.isActive) {
+      if (this.paused) {
+        const atm = getAtmosphere(this.game.atmosphere);
+        drawText(dctx, '暂 停', FIELD_X + FIELD_SIZE / 2, FIELD_Y + FIELD_SIZE / 2 - 16, {
+          size: 13, align: 'center', color: atm.accent || '#f8c820', glow: '#a06810',
+        });
+        drawText(dctx, '按 P 继续', FIELD_X + FIELD_SIZE / 2, FIELD_Y + FIELD_SIZE / 2 + 10, {
+          size: 7, align: 'center', color: '#cbc5d8', shadow: null,
+        });
+      }
+      if (this.session && this.game.net.status === 'reconnecting') {
+        drawText(dctx, '连接中断，正在恢复…', FIELD_X + FIELD_SIZE / 2, FIELD_Y + FIELD_SIZE / 2 + 30, {
+          size: 7, align: 'center', color: '#68d8f0', shadow: null,
+        });
+      }
     }
-    if (this.session && this.game.net.status === 'reconnecting') {
-      drawText(dctx, '连接中断，正在恢复…', FIELD_X + FIELD_SIZE / 2, FIELD_Y + FIELD_SIZE / 2 + 30, {
-        size: 7, align: 'center', color: '#68d8f0', shadow: null,
+
+    // 切换光影氛围时的简短浮层提示（不挡中心视线，自动淡出）
+    if (this.atmToastTimer > 0 && this.atmToastName) {
+      const atm = getAtmosphere(this.game.atmosphere);
+      const alpha = this.atmToastTimer < 25 ? this.atmToastTimer / 25 : 1;
+      const label = `光影 · ${this.atmToastName}`;
+      dctx.save();
+      dctx.globalAlpha = alpha;
+      const bw = 72 * SCALE, bh = 12 * SCALE;
+      const bx = (FIELD_X + FIELD_SIZE - 3) * SCALE - bw;
+      const by = (FIELD_Y + 3) * SCALE;
+      dctx.fillStyle = 'rgba(12, 10, 22, 0.72)';
+      dctx.beginPath();
+      dctx.roundRect(bx, by, bw, bh, 3 * SCALE);
+      dctx.fill();
+      dctx.strokeStyle = atm.fieldBorder;
+      dctx.lineWidth = SCALE * 0.5;
+      dctx.stroke();
+      dctx.restore();
+      dctx.save();
+      dctx.globalAlpha = alpha;
+      drawText(dctx, label, FIELD_X + FIELD_SIZE - 7, FIELD_Y + 5.5, {
+        size: 6, align: 'right', color: atm.accent || '#f8c820', shadow: null,
       });
+      dctx.restore();
     }
   }
 }

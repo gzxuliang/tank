@@ -1,6 +1,12 @@
-// 联网对战大厅：创建房间（显示房间码等待好友）/ 输入房间码加入
+// 联网对战大厅：底层活体 HD-2D 战地 + 4 套 UI 风格覆盖层（创建/加入房间、4 格金属卡槽、鼠键双控）
 // 配对成功后：创建者使用 P1、加入者使用 P2；完整游戏逻辑统一在服务器运行
-import { LOGICAL_W, LOGICAL_H } from '../core/const.js';
+import { LOGICAL_W } from '../core/const.js';
+import { getAtmosphere } from '../core/atmosphere.js';
+import { getUiThemeTokens } from '../core/ui-theme.js';
+import { escHtml } from '../core/ui-overlay.js';
+import {
+  renderLiveSceneBg, drawHd2dPanel, drawHd2dDivider, drawHd2dMenuRow,
+} from '../core/hd2d-ui.js';
 import { drawText } from '../core/text.js';
 import { TitleScene } from './title.js';
 import { NetClient, defaultServerUrl } from '../net/client.js';
@@ -22,7 +28,10 @@ export class LobbyScene {
 
   get items() { return ['创建房间', '加入房间', '返回标题']; }
 
-  exit() { this._unhookDigits(); }
+  exit() {
+    this._unhookDigits();
+    this.game.uiOverlay?.hide();
+  }
 
   _hookDigits() {
     this._unhookDigits();
@@ -49,7 +58,7 @@ export class LobbyScene {
     client.on('created', (m) => {
       this.roomCode = m.code;
       this.created = m;
-      this.phase = 'wait'; // 等待好友加入
+      this.phase = 'wait';
     });
     client.on('peer-joined', (m) => this._startGame(m));
     client.on('joined', (m) => this._startGame(m));
@@ -67,15 +76,41 @@ export class LobbyScene {
     client.connect();
     client.on('open', () => {
       if (asHost) client.createRoom();
-      else { client.joinRoom(this.code); }
+      else client.joinRoom(this.code);
     });
   }
 
   _startGame(welcome) {
-    const game = this.game;
-    const client = this.client;
-    const controller = new NetGameController(game, client, welcome || this.created);
+    const controller = new NetGameController(this.game, this.client, welcome || this.created);
     controller.activate();
+  }
+
+  _activateMenu(idx) {
+    this.game.audio.pause();
+    if (idx === 0) {
+      this.phase = 'joining';
+      this._connect(true);
+    } else if (idx === 1) {
+      this.phase = 'join-input';
+      this.code = '';
+      this._hookDigits();
+    } else {
+      this.game.engine.changeScene(new TitleScene(this.game));
+    }
+  }
+
+  _submitJoin() {
+    if (this.code.length !== 4) return;
+    this.game.audio.pause();
+    this.phase = 'joining';
+    this._unhookDigits();
+    this._connect(false);
+  }
+
+  _cancelToMenu() {
+    if (this.client) { this.client.close(); this.client = null; }
+    this._unhookDigits();
+    this.phase = 'menu';
   }
 
   update() {
@@ -92,92 +127,180 @@ export class LobbyScene {
         this.game.audio.hitWall();
       }
       if (input.pressed('start') || input.pressed('fire')) {
-        this.game.audio.pause();
-        if (this.menuIndex === 0) {
-          this.phase = 'joining';
-          this._connect(true);
-        } else if (this.menuIndex === 1) {
-          this.phase = 'join-input';
-          this.code = '';
-          this._hookDigits();
-        } else {
-          this.game.engine.changeScene(new TitleScene(this.game));
-        }
+        this._activateMenu(this.menuIndex);
       }
     } else if (this.phase === 'join-input') {
-      // 数字录入在 _digitHandler；Enter 提交，P 返回
       if (input.pressed('start') && this.code.length === 4) {
-        this.game.audio.pause();
-        this.phase = 'joining';
-        this._unhookDigits();
-        this._connect(false);
+        this._submitJoin();
       }
       if (input.pressed('pause')) {
-        this.phase = 'menu';
-        this._unhookDigits();
+        this._cancelToMenu();
       }
     } else if (this.phase === 'wait' || this.phase === 'joining') {
-      // 等待中可按 P 取消
       if (input.pressed('pause')) {
-        if (this.client) { this.client.close(); this.client = null; }
-        this.phase = 'menu';
+        this._cancelToMenu();
       }
     }
     input.postUpdate();
   }
 
+  _buildOverlayHtml(T) {
+    const act = (i) => (this.menuIndex === i ? ' active' : '');
+    const serverUrl = escHtml(defaultServerUrl());
+    const errHtml = this.error ? `<div class="ui-toast-notice">${escHtml(this.error)}</div>` : '';
+    const topbar = T.id === 'nintendo' ? `
+      <div class="n-topbar">
+        <div style="display:flex;align-items:center;gap:8px">
+          <span class="n-chip" style="background:#2684ff;color:#fff">⚡ 联网对战大厅</span>
+          <span class="n-chip">${escHtml(this.game.username || '玩家')}</span>
+        </div>
+        <span class="n-chip" style="font-size:11px">${serverUrl}</span>
+      </div>
+    ` : '';
+
+    let body = '';
+    if (this.phase === 'menu') {
+      body = `
+        <div style="display:flex;justify-content:space-between;align-items:center;padding-bottom:10px;border-bottom:1.5px solid ${T.rowBorder}">
+          <div>
+            <div style="font-size:22px;font-weight:900">联网协同大厅</div>
+            <div style="font-size:12px;color:${T.muted}">创建者担任 P1 房主，好友凭 4 位房间码加入为 P2</div>
+          </div>
+          <button type="button" class="${T.btn}${act(2)}" data-menu="2" style="padding:7px 14px;font-size:13px">← 返回</button>
+        </div>
+        ${errHtml}
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
+          <button type="button" class="${T.cta}${act(0)}" data-menu="0" style="padding:14px 16px;justify-content:center">创建房间（P1 房主）</button>
+          <button type="button" class="${T.altBtn}${act(1)}" data-menu="1" style="padding:14px 16px;justify-content:center">输入房间码加入（P2）</button>
+        </div>
+        <div style="padding:10px 14px;background:${T.subBg};border-radius:6px;font-size:12px;color:${T.muted};display:flex;justify-content:space-between">
+          <span>服务器：${serverUrl}</span>
+          <span>方向键 / 鼠标选择</span>
+        </div>
+      `;
+    } else if (this.phase === 'join-input') {
+      const slots = [0, 1, 2, 3].map((i) => {
+        const ch = escHtml(this.code[i] || '_');
+        const focusCls = i === this.code.length ? ' focus' : '';
+        return `<div class="${T.slot}${focusCls}">${ch}</div>`;
+      }).join('');
+      const keypad = [1, 2, 3, 4, 5, 6, 7, 8, 9, 0].map((d) =>
+        `<button type="button" class="${T.btn}" data-digit="${d}" style="padding:6px 0;justify-content:center;font-family:Consolas,monospace">${d}</button>`
+      ).join('');
+      body = `
+        <div style="display:flex;justify-content:space-between;align-items:center;padding-bottom:10px;border-bottom:1.5px solid ${T.rowBorder}">
+          <span style="font-size:21px;font-weight:900">输入 4 位房间码</span>
+          <button type="button" class="${T.btn}" data-act="cancel" style="padding:7px 14px;font-size:13px">← 返回</button>
+        </div>
+        <div style="display:flex;justify-content:center;gap:14px">${slots}</div>
+        <div style="display:grid;grid-template-columns:repeat(6,1fr);gap:6px">
+          ${keypad}
+          <button type="button" class="${T.btn}" data-act="back" style="grid-column:span 2;padding:6px 0;justify-content:center">退格</button>
+        </div>
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:12px">
+          <span style="font-size:12px;color:${T.muted}">可直接键盘输入数字，或点击上方数字键</span>
+          <button type="button" class="${T.cta}" data-act="join" ${this.code.length === 4 ? '' : 'disabled style="opacity:.5;cursor:not-allowed"'}>确认加入 ▸</button>
+        </div>
+      `;
+    } else if (this.phase === 'wait') {
+      const slots = [0, 1, 2, 3].map((i) => `<div class="${T.slot} focus">${escHtml(this.roomCode[i] || '-')}</div>`).join('');
+      body = `
+        <div style="display:flex;justify-content:space-between;align-items:center;padding-bottom:10px;border-bottom:1.5px solid ${T.rowBorder}">
+          <span style="font-size:21px;font-weight:900">房间已创建</span>
+          <button type="button" class="${T.btn}" data-act="cancel" style="padding:7px 14px;font-size:13px">取消等待</button>
+        </div>
+        <div style="font-size:13px;color:${T.muted};text-align:center">将下方 4 位房间码发给战友，接入后自动进入战场</div>
+        <div style="display:flex;justify-content:center;gap:14px">${slots}</div>
+        <div style="padding:10px 16px;background:${T.subBg};border-radius:6px;display:flex;justify-content:space-between;font-size:12.5px;font-weight:800">
+          <span>● P1 ${escHtml(this.game.username || '房主')}（已就绪）</span>
+          <span style="color:${T.accent}">◌ 等待 P2 加入…</span>
+        </div>
+      `;
+    } else {
+      body = `
+        <div style="text-align:center;padding:24px 0;display:flex;flex-direction:column;gap:16px;align-items:center">
+          <div style="font-size:22px;font-weight:900">正在连接联机服务器…</div>
+          <div style="font-size:12.5px;color:${T.muted}">${serverUrl}</div>
+          <button type="button" class="${T.btn}" data-act="cancel">取消并返回</button>
+        </div>
+      `;
+    }
+
+    return `
+      ${topbar}
+      <div class="ui-center">
+        <div class="${T.card}" style="width:610px;padding:24px 28px;display:flex;flex-direction:column;gap:16px">
+          ${body}
+        </div>
+      </div>
+    `;
+  }
+
+  _syncOverlay() {
+    const ov = this.game.uiOverlay;
+    if (!ov?.enabled) return;
+    const T = getUiThemeTokens(this.game.uiTheme);
+    const key = `lobby|${this.phase}|${this.menuIndex}|${this.code}|${this.roomCode}|${this.error}|${this.game.username}`;
+    ov.show(T.id, key, () => this._buildOverlayHtml(T), (root) => {
+      root.querySelectorAll('[data-menu]').forEach((el) => {
+        el.addEventListener('click', () => {
+          const idx = parseInt(el.dataset.menu, 10);
+          this.menuIndex = idx;
+          this._activateMenu(idx);
+        });
+      });
+      root.querySelectorAll('[data-digit]').forEach((el) => {
+        el.addEventListener('click', () => {
+          if (this.phase === 'join-input' && this.code.length < 4) this.code += el.dataset.digit;
+        });
+      });
+      root.querySelector('[data-act="back"]')?.addEventListener('click', () => {
+        if (this.phase === 'join-input') this.code = this.code.slice(0, -1);
+      });
+      root.querySelector('[data-act="join"]')?.addEventListener('click', () => this._submitJoin());
+      root.querySelector('[data-act="cancel"]')?.addEventListener('click', () => this._cancelToMenu());
+    });
+  }
+
   render(ctx) {
-    const grad = ctx.createLinearGradient(0, 0, 0, LOGICAL_H);
-    grad.addColorStop(0, '#050510');
-    grad.addColorStop(1, '#141428');
-    ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, LOGICAL_W, LOGICAL_H);
+    const frame = this.game.engine?.frame ?? this.t;
+    renderLiveSceneBg(ctx, this.game, frame);
+    this._syncOverlay();
+
+    if (!this.game.uiOverlay?.isActive) {
+      const atm = getAtmosphere(this.game.atmosphere);
+      drawHd2dDivider(ctx, 56, 48, 144, atm);
+      drawHd2dPanel(ctx, 26, 60, 204, 112, atm);
+      if (this.phase === 'menu') {
+        drawHd2dMenuRow(ctx, 34, 78 + this.menuIndex * 22, 188, 18, atm, true, frame);
+      }
+    }
   }
 
   renderText(dctx) {
+    if (this.game.uiOverlay?.isActive) return;
     const cx = LOGICAL_W / 2;
-    drawText(dctx, '联网对战', cx, 36, {
-      size: 18, align: 'center', color: '#f8c820', glow: '#c04010',
-    });
+    const atm = getAtmosphere(this.game.atmosphere);
+    const accent = atm.accent || '#f8c820';
 
+    drawText(dctx, '联 网 对 战', cx, 24, {
+      size: 16, align: 'center', color: accent, glow: '#c04010',
+    });
     if (this.phase === 'menu') {
       for (let i = 0; i < this.items.length; i++) {
         const sel = i === this.menuIndex;
-        drawText(dctx, this.items[i], cx, 84 + i * 20, {
-          size: 10, align: 'center',
-          color: sel ? '#f8c820' : '#a0a0a0',
-          glow: sel ? '#a06810' : null,
+        drawText(dctx, this.items[i], cx, 82 + i * 22, {
+          size: 10, align: 'center', color: sel ? accent : '#cbc5d8',
         });
       }
-      if (this.error) {
-        drawText(dctx, this.error, cx, 158, { size: 8, align: 'center', color: '#f04838', shadow: null });
-      }
-      drawText(dctx, '合作闯关：创建者为 P1，加入者为 P2', cx, 182, {
-        size: 7, align: 'center', color: '#888888', shadow: null,
-      });
-      // 当前连接的权威服务器地址（可用 ?server=ws://host:port 指定）
-      drawText(dctx, '服务器：' + defaultServerUrl(), cx, 200, {
-        size: 6, align: 'center', color: '#666677', shadow: null,
-      });
     } else if (this.phase === 'join-input') {
-      drawText(dctx, '输入 4 位房间码', cx, 84, { size: 10, align: 'center', color: '#f0f0f0' });
-      drawText(dctx, this.code.padEnd(4, '_').split('').join(' '), cx, 112, {
-        size: 16, align: 'center', color: '#68d8f0', glow: '#2050a0',
+      drawText(dctx, this.code.padEnd(4, '_').split('').join(' '), cx, 110, {
+        size: 15, align: 'center', color: '#8ee0ff',
       });
-      drawText(dctx, 'Enter 加入 · P 返回', cx, 152, { size: 7, align: 'center', color: '#888888', shadow: null });
     } else if (this.phase === 'wait') {
-      drawText(dctx, '房间已创建，把房间码告诉好友', cx, 84, {
-        size: 9, align: 'center', color: '#f0f0f0',
-      });
       drawText(dctx, this.roomCode.split('').join(' '), cx, 110, {
-        size: 20, align: 'center', color: '#68d8f0', glow: '#2050a0',
+        size: 15, align: 'center', color: accent,
       });
-      if ((this.t >> 4) % 2 === 0) {
-        drawText(dctx, '等待好友加入…', cx, 148, { size: 8, align: 'center', color: '#f8c820', shadow: null });
-      }
-      drawText(dctx, 'P 取消', cx, 182, { size: 7, align: 'center', color: '#888888', shadow: null });
-    } else { // joining
-      drawText(dctx, '连接中…', cx, 100, { size: 10, align: 'center', color: '#f0f0f0' });
     }
   }
 }

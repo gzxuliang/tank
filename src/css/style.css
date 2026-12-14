@@ -9,14 +9,55 @@ html, body {
     height: 100%;
 }
 
+:root {
+    --ui-accent: #f8c820;
+    --ui-panel: rgba(18, 13, 28, 0.92);
+    --ui-border: rgba(255, 224, 168, 0.65);
+    --ui-hint: #cfc2af;
+}
+
 body {
-    background: radial-gradient(ellipse at 50% 30%, #1a1a2e 0%, #0b0b14 60%, #050508 100%);
+    background: radial-gradient(ellipse at 50% 25%, #2b2135 0%, #120e1b 58%, #07050c 100%);
     display: flex;
     align-items: center;
     justify-content: center;
     font-family: "Microsoft YaHei", "PingFang SC", sans-serif;
     color: #888;
     overflow: hidden;
+    transition: background 0.45s ease;
+}
+
+/* 4 套《歧路旅人》HD-2D 光影氛围页面外观与 UI 配色变量 */
+body[data-atmosphere="dusk"] {
+    --ui-accent: #f8c820;
+    --ui-panel: rgba(18, 13, 28, 0.92);
+    --ui-border: rgba(255, 224, 168, 0.65);
+    --ui-hint: #cfc2af;
+    background: radial-gradient(ellipse at 25% 18%, #3c2635 0%, #191323 55%, #08060e 100%);
+}
+
+body[data-atmosphere="dawn"] {
+    --ui-accent: #8ee0ff;
+    --ui-panel: rgba(14, 22, 32, 0.92);
+    --ui-border: rgba(190, 234, 255, 0.65);
+    --ui-hint: #b4cad8;
+    background: radial-gradient(ellipse at 72% 16%, #243b49 0%, #111c26 55%, #070c12 100%);
+}
+
+body[data-atmosphere="night"] {
+    --ui-accent: #a8d0ff;
+    --ui-panel: rgba(8, 11, 22, 0.94);
+    --ui-border: rgba(140, 178, 255, 0.62);
+    --ui-hint: #9cb0d4;
+    background: radial-gradient(ellipse at 50% 18%, #162244 0%, #090d1b 58%, #03040a 100%);
+}
+
+body[data-atmosphere="crimson"] {
+    --ui-accent: #ff9c5e;
+    --ui-panel: rgba(24, 10, 14, 0.92);
+    --ui-border: rgba(255, 156, 110, 0.65);
+    --ui-hint: #d8afa2;
+    background: radial-gradient(ellipse at 26% 18%, #461b23 0%, #1d0b12 56%, #0a0408 100%);
 }
 
 .page {
@@ -33,9 +74,38 @@ body {
     border-radius: 6px;
     overflow: hidden;
     box-shadow:
-        0 0 0 4px #22242c,
-        0 0 40px rgba(60, 90, 200, 0.25),
-        0 20px 60px rgba(0, 0, 0, 0.6);
+        0 0 0 4px #262033,
+        0 0 42px rgba(240, 178, 86, 0.20),
+        0 20px 60px rgba(0, 0, 0, 0.65);
+    transition: box-shadow 0.45s ease;
+}
+
+body[data-atmosphere="dusk"] #stage-wrap {
+    box-shadow:
+        0 0 0 4px #2f2538,
+        0 0 44px rgba(245, 184, 88, 0.24),
+        0 20px 60px rgba(0, 0, 0, 0.65);
+}
+
+body[data-atmosphere="dawn"] #stage-wrap {
+    box-shadow:
+        0 0 0 4px #263644,
+        0 0 42px rgba(135, 212, 245, 0.22),
+        0 20px 60px rgba(0, 0, 0, 0.60);
+}
+
+body[data-atmosphere="night"] #stage-wrap {
+    box-shadow:
+        0 0 0 4px #1b2238,
+        0 0 48px rgba(110, 155, 255, 0.28),
+        0 20px 64px rgba(0, 0, 0, 0.78);
+}
+
+body[data-atmosphere="crimson"] #stage-wrap {
+    box-shadow:
+        0 0 0 4px #381c24,
+        0 0 46px rgba(255, 122, 72, 0.26),
+        0 20px 60px rgba(0, 0, 0, 0.70);
 }
 
 #game {
@@ -49,11 +119,12 @@ body {
 .hint {
     font-size: 13px;
     letter-spacing: 1px;
-    color: #a8a8c0;
+    color: var(--ui-hint);
     user-select: none;
+    transition: color 0.35s ease;
 }
 
-/* 用户名编辑输入框（标题画面内嵌，Enter 保存 / Esc 取消） */
+/* 用户名编辑输入框（HD-2D 古典画框风格，随光影氛围变量联动，Enter 保存 / Esc 取消） */
 #stage-wrap .name-input {
     position: absolute;
     left: 50%;
@@ -64,11 +135,14 @@ body {
     font-size: 18px;
     font-weight: bold;
     text-align: center;
-    color: #f8c820;
-    background: rgba(5, 5, 16, 0.92);
-    border: 2px solid #f8c820;
+    color: var(--ui-accent);
+    background: var(--ui-panel);
+    border: 2px solid var(--ui-border);
     border-radius: 4px;
+    box-shadow:
+        0 0 0 1px rgba(255, 255, 255, 0.14) inset,
+        0 12px 28px rgba(0, 0, 0, 0.65);
     outline: none;
-    caret-color: #f8c820;
+    caret-color: var(--ui-accent);
     line-height: normal;
 }

@@ -1,8 +1,16 @@
-// 排行榜：展示服务器共享榜单（每个名字保留最佳成绩），Enter/P 返回标题
-import { LOGICAL_W, LOGICAL_H } from '../core/const.js';
+// 排行榜：底层活体 HD-2D 战地 + 4 套 UI 风格榜单卡片（金银铜分级 + 本机玩家高亮 + 鼠键返回）
+import { LOGICAL_W } from '../core/const.js';
+import { getAtmosphere } from '../core/atmosphere.js';
+import { getUiThemeTokens } from '../core/ui-theme.js';
+import { escHtml } from '../core/ui-overlay.js';
+import {
+  renderLiveSceneBg, drawHd2dPanel, drawHd2dDivider, drawHd2dMenuRow,
+} from '../core/hd2d-ui.js';
 import { drawText } from '../core/text.js';
 import { TitleScene } from './title.js';
 import { fetchTop } from '../net/leaderboard.js';
+
+const MEDAL_COLORS = ['#ffd54a', '#dce6f2', '#e09858'];
 
 export class RankScene {
   constructor(game) {
@@ -19,53 +27,134 @@ export class RankScene {
     });
   }
 
+  exit() {
+    this.game.uiOverlay?.hide();
+  }
+
+  _back() {
+    this.game.engine.changeScene(new TitleScene(this.game));
+  }
+
   update() {
     const input = this.game.input;
     this.t++;
     if (input.pressed('start') || input.pressed('fire') || input.pressed('pause')) {
-      this.game.engine.changeScene(new TitleScene(this.game));
+      this._back();
     }
     input.postUpdate();
   }
 
+  _buildOverlayHtml(T) {
+    const topbar = T.id === 'nintendo' ? `
+      <div class="n-topbar">
+        <div style="display:flex;align-items:center;gap:8px">
+          <span class="n-chip" style="background:#24b864;color:#fff">全服荣誉排行榜</span>
+          <span class="n-chip">${escHtml(this.game.username || '玩家')}</span>
+        </div>
+        <span class="n-chip">TOP 10</span>
+      </div>
+    ` : '';
+
+    let content = '';
+    if (this.status === 'loading') {
+      content = `<div style="padding:70px 0;text-align:center;font-size:15px;color:${T.muted};font-weight:700">正在读取服务器榜单…</div>`;
+    } else if (this.status === 'error') {
+      content = `
+        <div style="padding:56px 0;text-align:center;display:flex;flex-direction:column;gap:8px">
+          <div style="font-size:17px;font-weight:900;color:${T.accent}">排行榜暂不可用</div>
+          <div style="font-size:12.5px;color:${T.muted}">服务器未开启或网络连接异常</div>
+        </div>
+      `;
+    } else if (this.list.length === 0) {
+      content = `<div style="padding:70px 0;text-align:center;font-size:15px;color:${T.muted};font-weight:700">还没有成绩，快来抢榜首！</div>`;
+    } else {
+      const medalStyle = (i) => {
+        if (i === 0) return 'color:#d99414;font-weight:900';
+        if (i === 1) return 'color:#7c8da6;font-weight:900';
+        if (i === 2) return 'color:#b86b35;font-weight:900';
+        return `color:${T.muted};font-weight:700`;
+      };
+      content = `<div style="display:flex;flex-direction:column;gap:6px">` +
+        this.list.map((e, i) => {
+          const self = e.name === this.game.username;
+          const bg = self ? T.rowSelfBg : T.rowBg;
+          const border = self ? T.accent : T.rowBorder;
+          const stageText = e.cleared ? '全通关' : `第 ${e.stage} 关`;
+          return `
+            <div style="display:grid;grid-template-columns:48px 1fr 110px 76px;align-items:center;padding:7px 12px;border-radius:6px;background:${bg};border:1.5px solid ${border};font-weight:${self ? 800 : 600};font-size:13.5px">
+              <span style="${medalStyle(i)}">#${i + 1}</span>
+              <span>${escHtml(e.name)} ${self ? '<span style="font-size:11px;opacity:.85">（我）</span>' : ''}</span>
+              <span style="text-align:right;font-family:Consolas,monospace;color:${T.accent};font-weight:800">${Number(e.score).toLocaleString('en-US')}</span>
+              <span style="text-align:right;font-size:12px;color:${T.muted}">${stageText}</span>
+            </div>
+          `;
+        }).join('') + `</div>`;
+    }
+
+    return `
+      ${topbar}
+      <div class="ui-center">
+        <div class="${T.card}" style="width:640px;padding:22px 26px;display:flex;flex-direction:column;gap:12px">
+          <div style="display:flex;justify-content:space-between;align-items:center;padding-bottom:10px;border-bottom:1.5px solid ${T.rowBorder}">
+            <div>
+              <div style="font-size:22px;font-weight:900">全服荣誉功勋榜</div>
+              <div style="font-size:12px;color:${T.muted}">每位指挥官保留历史最高得分记录</div>
+            </div>
+            <button type="button" class="${T.btn}" data-act="back" style="padding:7px 14px;font-size:13px">← 返回主菜单</button>
+          </div>
+          ${content}
+          <div style="text-align:center;font-size:11.5px;color:${T.muted}">按 Enter / P 或点击返回主菜单</div>
+        </div>
+      </div>
+    `;
+  }
+
+  _syncOverlay() {
+    const ov = this.game.uiOverlay;
+    if (!ov?.enabled) return;
+    const T = getUiThemeTokens(this.game.uiTheme);
+    const listSig = this.list.map((x) => `${x.name}:${x.score}:${x.stage}:${x.cleared}`).join(',');
+    const key = `rank|${this.status}|${this.game.username}|${listSig}`;
+    ov.show(T.id, key, () => this._buildOverlayHtml(T), (root) => {
+      root.querySelector('[data-act="back"]')?.addEventListener('click', () => this._back());
+    });
+  }
+
   render(ctx) {
-    // 与标题画面一致的深蓝黑渐变背景
-    const grad = ctx.createLinearGradient(0, 0, 0, LOGICAL_H);
-    grad.addColorStop(0, '#050510');
-    grad.addColorStop(0.7, '#0a0a20');
-    grad.addColorStop(1, '#141428');
-    ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, LOGICAL_W, LOGICAL_H);
+    const frame = this.game.engine?.frame ?? this.t;
+    renderLiveSceneBg(ctx, this.game, frame);
+    this._syncOverlay();
+
+    if (!this.game.uiOverlay?.isActive) {
+      const atm = getAtmosphere(this.game.atmosphere);
+      drawHd2dPanel(ctx, 20, 42, 216, 156, atm);
+      drawHd2dDivider(ctx, 30, 58, 196, atm);
+      if (this.status === 'ok' && this.list.length > 0) {
+        for (let i = 0; i < this.list.length; i++) {
+          if (this.list[i].name === this.game.username) {
+            drawHd2dMenuRow(ctx, 26, 62 + i * 13, 204, 12, atm, true, frame);
+          }
+        }
+      }
+    }
   }
 
   renderText(dctx) {
+    if (this.game.uiOverlay?.isActive) return;
     const cx = LOGICAL_W / 2;
-    drawText(dctx, '排行榜', cx, 24, {
-      size: 14, align: 'center', color: '#f8c820', glow: '#a06810',
+    const atm = getAtmosphere(this.game.atmosphere);
+    const accent = atm.accent || '#f8c820';
+
+    drawText(dctx, '排 行 榜', cx, 16, {
+      size: 14, align: 'center', color: accent, glow: '#a06810',
     });
-    if (this.status === 'loading') {
-      drawText(dctx, '加载中…', cx, 100, { size: 9, align: 'center', color: '#a0a0a0', shadow: null });
-    } else if (this.status === 'error') {
-      drawText(dctx, '排行榜不可用', cx, 96, { size: 9, align: 'center', color: '#f04838', shadow: null });
-      drawText(dctx, '服务器未开启或网络异常', cx, 112, { size: 7, align: 'center', color: '#888888', shadow: null });
-    } else if (this.list.length === 0) {
-      drawText(dctx, '还没有成绩，快来抢榜首！', cx, 100, { size: 8, align: 'center', color: '#a0a0a0', shadow: null });
-    } else {
+    if (this.status === 'ok') {
       for (let i = 0; i < this.list.length; i++) {
         const e = this.list[i];
-        const y = 52 + i * 15;
-        const self = e.name === this.game.username;
-        const rankColor = i < 3 ? '#f8c820' : '#a0a0a0';
-        drawText(dctx, `#${i + 1}`, 40, y, { size: 8, color: rankColor, shadow: null });
-        // 名字最长 12 字符，超 9 字省略，防止与分数列重叠
-        const name = e.name.length > 9 ? e.name.slice(0, 9) + '…' : e.name;
-        drawText(dctx, name, 70, y, { size: 8, color: self ? '#68d8f0' : '#f0f0f0', shadow: null });
-        drawText(dctx, String(e.score), 172, y, { size: 8, color: '#f8c820', align: 'right', shadow: null });
-        drawText(dctx, e.cleared ? '通关' : `第${e.stage}关`, 182, y, { size: 8, color: '#a0a0a0', shadow: null });
+        const y = 64 + i * 13;
+        drawText(dctx, `#${i + 1}`, 34, y, { size: 7.5, color: i < 3 ? MEDAL_COLORS[i] : '#9c96ad', shadow: null });
+        drawText(dctx, e.name.slice(0, 9), 66, y, { size: 7.5, color: '#f4efe6', shadow: null });
       }
-    }
-    if ((this.t >> 5) % 2 === 0) {
-      drawText(dctx, 'Enter 返回', cx, 205, { size: 7, align: 'center', color: '#888888', shadow: null });
     }
   }
 }

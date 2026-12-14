@@ -70,3 +70,6 @@ export const PLAYER_SPEED = 1.3;         // 玩家基础移速（巨型形态同
 export const LS_HISCORE = 'tank_hiscore';
 export const LS_STAGE = 'tank_unlock_stage';
 export const LS_USERNAME = 'tank_username';
+export const LS_ATMOSPHERE = 'tank_atmosphere';
+export const LS_ART_STYLE = 'tank_art_style';
+export const LS_UI_THEME = 'tank_ui_theme';

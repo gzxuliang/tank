@@ -5,14 +5,16 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>坦克大战 Battle City</title>
     <link rel="stylesheet" href="src/css/style.css">
+    <link rel="stylesheet" href="src/css/ui-overlay.css">
 </head>
 <body>
     <main class="page">
         <div id="stage-wrap">
             <canvas id="game"></canvas>
+            <div id="ui-overlay" aria-live="polite"></div>
         </div>
         <footer class="hint">
-            P1 光标键+空格 · P2 WASD+F · Enter 确认 · P 暂停 · M 静音
+            P1 光标键+空格 · P2 WASD+F · Enter 确认 · P 暂停 · M 静音 · T 切换光影
         </footer>
     </main>
     <script type="module" src="src/main.js"></script>

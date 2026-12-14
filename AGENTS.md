@@ -31,12 +31,18 @@ src/
 ├── core/              # 引擎层
 │   ├── engine.js      # 固定时间步长主循环（60Hz）+ 场景栈 + 顿帧（hit-stop）
 │   ├── const.js       # 全部全局常量（逻辑分辨率、地形类型、出生点、计时、存档键）
+│   ├── atmosphere.js  # HD-2D 4 套光影氛围配置与切换辅助函数（dusk/dawn/night/crimson）
+│   ├── ui-theme.js    # 4 套界面风格注册表与语义 Token（parchment/nintendo/wood/cinema）
+│   ├── ui-overlay.js  # 非战斗界面 HTML/CSS 等比覆盖层管理器（768×672 缩放、指纹 diff、Node 测试桩自动降级）
+│   ├── hd2d-ui.js     # 共享 HD-2D 界面与 60fps 活体战地背景渲染原语
 │   ├── input.js       # 键盘输入（Input，含 P1/P2 两套键位表）+ NetInput（联网远端输入）
-│   ├── assets.js      # 程序化像素图集（坦克履带动画、水面波纹、出生法阵等）
+│   ├── assets.js      # 4 套高精像素美术图集（military/steampunk/tactics/mecha，32×32坦克/16×16地形/24×24道具，按styleId缓存）
 │   ├── audio.js       # WebAudio 合成 8-bit 音效与 BGM
 │   └── text.js        # 文字渲染
-├── scenes/            # 场景：title（标题）/ lobby（联机大厅）/ intro（关卡开幕）
-│                      #        game（战斗）/ tally（战果结算）/ gameover（结束）
+├── css/
+│   └── ui-overlay.css # 4 套全新界面风格覆盖层样式（零框架、零 blur()）
+├── scenes/            # 场景：title（标题）/ settings（设置）/ lobby（联机大厅）/ rank（排行榜）
+│                      #        intro（关卡开幕）/ game（战斗）/ tally（战果结算）/ gameover（结束）
 ├── game/              # 玩法层
 │   ├── world.js       # 世界状态：实体管理、生成调度、胜负判定、道具效果、全局计时
 │   ├── tilemap.js     # 26×26 格地形，砖墙 1/4 格（brickMask）精细破坏
@@ -86,7 +92,7 @@ test/
 - **服务器直装**：根目录自带 `Dockerfile`（node:20-alpine + 生产依赖）：`docker build -t tank . && docker run -d -p 8000:8000 --restart unless-stopped tank`；也可直接 `npm install && npm start`（Node 18+）。同一进程托管静态文件、WebSocket 和权威对局。页面可用 `?server=ws://…` 指定独立服务器。
 - 详细公网部署步骤见 `README.md`「公网部署」。Cloudflare Worker 中继路径已移除，因为权威世界需要持续的 60Hz 进程。
 - 服务器环境变量：`PORT`、`TLS_CERT`/`TLS_KEY`（同时设置则启用 HTTPS/WSS）、`MAX_CONN_PER_IP`（默认 20）、`ROOM_IDLE_MINUTES`（默认 30）。Docker 下用 `-e PORT=8000` 形式传入。
-- 最高分与关卡进度存在浏览器 localStorage（键：`tank_hiscore`、`tank_unlock_stage`）。
+- 最高分、关卡进度、界面风格、美术风格与光影氛围偏好存在浏览器 localStorage（键：`tank_hiscore`、`tank_unlock_stage`、`tank_username`、`tank_ui_theme`、`tank_art_style`、`tank_atmosphere`）。
 
 ## 安全注意事项
 

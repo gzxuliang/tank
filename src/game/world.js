@@ -4,7 +4,9 @@ import {
   PLAYER_SPAWN, PLAYER2_SPAWN, ENEMY_SPAWNS, TILE, MAX_ON_FIELD,
   FREEZE_TIME, SHOVEL_TIME, SHOVEL_BLINK_TIME, POWERUP_SCORE,
   FIELD_X, FIELD_Y, FIELD_SIZE, STUN_TIME, T, MUSHROOM_RATE,
+  DIR_DX, DIR_DY,
 } from '../core/const.js';
+import { getAtmosphere } from '../core/atmosphere.js';
 import { TileMap } from './tilemap.js';
 import { Player } from './player.js';
 import { Enemy } from './enemy.js';
@@ -528,38 +530,198 @@ export class World {
   }
 
   // ---- 渲染 ----
-  // 坦克/道具底部的柔和投影，增强立体感
-  _shadow(ctx, x, y, size = 16) {
+  // HD-2D 立体偏移投影（随光影氛围 shadow 色调变化）
+  _shadow(ctx, x, y, size = 16, shadowColor = 'rgba(26, 15, 48, 0.44)', isTank = true) {
+    ctx.fillStyle = shadowColor;
+    if (isTank) {
+      ctx.fillRect(FIELD_X + x + 2, FIELD_Y + y + 2.5, size, size - 1);
+    } else {
+      ctx.beginPath();
+      ctx.ellipse(FIELD_X + x + size / 2 + 1, FIELD_Y + y + size - 1.5, size * 0.42, 2.2, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  // 主角暖色点光源 + 车灯前照光锥（双人/联机同步照亮所有存活玩家坦克）
+  _renderPlayerLights(ctx, atm) {
     ctx.save();
-    ctx.globalAlpha = 0.32;
-    ctx.fillStyle = '#000000';
-    ctx.beginPath();
-    ctx.ellipse(FIELD_X + x + size / 2, FIELD_Y + y + size - 1.8, size * 0.4, 1.9, 0, 0, Math.PI * 2);
-    ctx.fill();
+    ctx.globalCompositeOperation = 'lighter';
+    for (const pl of this.players) {
+      if (!pl.alive || pl.spawnTimer > 0) continue;
+      const cx = FIELD_X + pl.x + pl.w / 2;
+      const cy = FIELD_Y + pl.y + pl.h / 2;
+      const r = atm.auraRadius;
+      const pg = ctx.createRadialGradient(cx, cy, 1, cx, cy, r);
+      pg.addColorStop(0, `rgba(255, 222, 146, ${atm.auraAlpha})`);
+      pg.addColorStop(1, 'rgba(255, 170, 70, 0)');
+      ctx.fillStyle = pg;
+      ctx.fillRect(cx - r, cy - r, r * 2, r * 2);
+
+      // 朝向车灯前照光锥
+      const dist = pl.w * 0.85;
+      const hx = cx + DIR_DX[pl.dir] * dist;
+      const hy = cy + DIR_DY[pl.dir] * dist;
+      const hr = atm.headlightRadius;
+      const hg = ctx.createRadialGradient(hx, hy, 1, hx, hy, hr);
+      hg.addColorStop(0, `rgba(255, 236, 178, ${atm.headlightAlpha})`);
+      hg.addColorStop(1, 'rgba(255, 200, 110, 0)');
+      ctx.fillStyle = hg;
+      ctx.fillRect(hx - hr, hy - hr, hr * 2, hr * 2);
+    }
     ctx.restore();
+  }
+
+  // 加色自发光辉光：基地圣火、子弹/导弹光晕、爆炸火光、道具微光
+  _renderEmissiveGlow(ctx, atm, frame) {
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+
+    if (this.tilemap.baseAlive) {
+      const b = this.tilemap.baseRect();
+      const bx = b.x + b.w / 2;
+      const by = b.y + b.h / 2;
+      const pulse = 0.85 + 0.15 * Math.sin(frame * 0.08);
+      const br = 20;
+      const bg = ctx.createRadialGradient(bx, by, 1, bx, by, br);
+      bg.addColorStop(0, `rgba(255, 206, 98, ${(atm.baseGlowAlpha * pulse).toFixed(2)})`);
+      bg.addColorStop(1, 'rgba(255, 120, 30, 0)');
+      ctx.fillStyle = bg;
+      ctx.fillRect(bx - br, by - br, br * 2, br * 2);
+    }
+
+    for (const p of this.powerups) {
+      if (!p.alive) continue;
+      const px = FIELD_X + p.x + 8;
+      const py = FIELD_Y + p.y + 8;
+      const pr = 11 + Math.sin(frame * 0.12) * 1.5;
+      const pg = ctx.createRadialGradient(px, py, 0, px, py, pr);
+      pg.addColorStop(0, 'rgba(255, 240, 168, 0.28)');
+      pg.addColorStop(1, 'rgba(255, 195, 75, 0)');
+      ctx.fillStyle = pg;
+      ctx.fillRect(px - pr, py - pr, pr * 2, pr * 2);
+    }
+
+    for (const b of this.bullets) {
+      if (!b.alive) continue;
+      const bx = FIELD_X + b.x;
+      const by = FIELD_Y + b.y;
+      const br = b.big ? 15 : 9;
+      const bg = ctx.createRadialGradient(bx, by, 0, bx, by, br);
+      bg.addColorStop(0, b.big ? 'rgba(255, 215, 145, 0.72)' : 'rgba(255, 240, 175, 0.56)');
+      bg.addColorStop(1, 'rgba(255, 130, 30, 0)');
+      ctx.fillStyle = bg;
+      ctx.fillRect(bx - br, by - br, br * 2, br * 2);
+    }
+
+    for (const ex of this.explosions) {
+      if (ex.alive) ex.renderGlow(ctx);
+    }
+
+    ctx.restore();
+  }
+
+  // HD-2D 氛围后处理：环境微罩 + 斜向体积光束 + 确定性漂浮微尘/萤火虫/火星 + 柔和暗角（零 blur）
+  _renderAtmosphereOverlay(ctx, atm, frame) {
+    const t = frame / 60;
+
+    // 1. 氛围环境微罩
+    if (atm.ambient) {
+      ctx.fillStyle = atm.ambient;
+      ctx.fillRect(FIELD_X, FIELD_Y, FIELD_SIZE, FIELD_SIZE);
+    }
+
+    // 2. 斜向体积光束（God Rays）
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    for (let i = 0; i < 3; i++) {
+      const ox = FIELD_X + ((i * 74 + t * 3.5) % (FIELD_SIZE + 60)) - 40;
+      const gr = ctx.createLinearGradient(ox, FIELD_Y, ox + 40, FIELD_Y + 100);
+      gr.addColorStop(0, atm.ray);
+      gr.addColorStop(1, atm.rayEnd);
+      ctx.fillStyle = gr;
+      ctx.beginPath();
+      ctx.moveTo(ox, FIELD_Y);
+      ctx.lineTo(ox + 24, FIELD_Y);
+      ctx.lineTo(ox + 134, FIELD_Y + FIELD_SIZE);
+      ctx.lineTo(ox + 110, FIELD_Y + FIELD_SIZE);
+      ctx.closePath();
+      ctx.fill();
+    }
+
+    // 3. 漂浮微尘 / 月夜萤火虫 / 炽红火星（仅依赖帧号与固定下标哈希，绝不触碰 this.rand）
+    for (let i = 0; i < 24; i++) {
+      const h1 = ((i * 73 + 19) % 97) / 97;
+      const h2 = ((i * 137 + 41) % 89) / 89;
+      const sp = 0.35 + ((i * 29) % 17) / 20;
+      const x = FIELD_X + ((h1 * FIELD_SIZE + t * 5 * sp) % FIELD_SIZE);
+      const y = FIELD_Y + ((h2 * FIELD_SIZE - t * 3.5 * sp + Math.sin(t * 1.4 + i) * 3 + FIELD_SIZE) % FIELD_SIZE);
+      const al = Math.max(0.12, 0.34 + 0.38 * Math.sin(t * 2.2 + i));
+      ctx.fillStyle = `rgba(${atm.dust}, ${al.toFixed(2)})`;
+      ctx.fillRect(Math.round(x), Math.round(y), 1, 1);
+      if (atm.dustGlow && i % 3 === 0) {
+        ctx.fillStyle = `rgba(${atm.dust}, ${(al * 0.48).toFixed(2)})`;
+        ctx.fillRect(Math.round(x) - 1, Math.round(y) - 1, 3, 3);
+      }
+    }
+    ctx.restore();
+
+    // 4. 定向夕照/月光泛晕 + 柔和镜头暗角（保持全图 100% 锐利无模糊）
+    const sg = atm.sunGlow;
+    const sx = FIELD_X + FIELD_SIZE * sg.xRatio;
+    const sy = FIELD_Y + FIELD_SIZE * sg.yRatio;
+    const sr = FIELD_SIZE * sg.radiusRatio;
+    const sunGrad = ctx.createRadialGradient(sx, sy, 2, sx, sy, sr);
+    sunGrad.addColorStop(0, sg.color0);
+    sunGrad.addColorStop(1, sg.color1);
+    ctx.fillStyle = sunGrad;
+    ctx.fillRect(FIELD_X, FIELD_Y, FIELD_SIZE, FIELD_SIZE);
+
+    const cx = FIELD_X + FIELD_SIZE / 2;
+    const cy = FIELD_Y + FIELD_SIZE / 2;
+    const vig = ctx.createRadialGradient(cx, cy, FIELD_SIZE * 0.36, cx, cy, FIELD_SIZE * 0.76);
+    vig.addColorStop(0, 'rgba(0, 0, 0, 0)');
+    vig.addColorStop(1, atm.vignetteEdge);
+    ctx.fillStyle = vig;
+    ctx.fillRect(FIELD_X, FIELD_Y, FIELD_SIZE, FIELD_SIZE);
   }
 
   render(ctx) {
     const assets = this.game.assets;
+    const frame = this.game.engine?.frame || 0;
+    const atm = getAtmosphere(this.game?.atmosphere);
     const off = this.shake.offset();
     this.lastShake = off;
+
     ctx.save();
+    ctx.beginPath();
+    ctx.rect(FIELD_X, FIELD_Y, FIELD_SIZE, FIELD_SIZE);
+    ctx.clip();
     ctx.translate(off.x, off.y);
 
-    this.tilemap.renderGround(ctx, assets, this.game.engine.frame);
-    for (const p of this.powerups) if (p.alive) this._shadow(ctx, p.x, p.y);
-    for (const p of this.powerups) p.render(ctx, assets, this.game.engine.frame);
-    for (const e of this.enemies) if (e.alive && e.spawnTimer <= 0) this._shadow(ctx, e.x, e.y, e.w);
-    for (const e of this.enemies) if (e.alive) e.render(ctx, assets, this.game.engine.frame);
+    this.tilemap.renderGround(ctx, assets, frame, atm);
+    for (const p of this.powerups) if (p.alive) this._shadow(ctx, p.x, p.y, 16, atm.shadow, false);
+    for (const p of this.powerups) p.render(ctx, assets, frame);
+    for (const e of this.enemies) if (e.alive && e.spawnTimer <= 0) this._shadow(ctx, e.x, e.y, e.w, atm.shadow, true);
     for (const pl of this.players) {
-      if (pl.alive && pl.spawnTimer <= 0) this._shadow(ctx, pl.x, pl.y, pl.w);
-      if (pl.alive) pl.render(ctx, assets, this.game.engine.frame);
+      if (pl.alive && pl.spawnTimer <= 0) this._shadow(ctx, pl.x, pl.y, pl.w, atm.shadow, true);
     }
+
+    // 主角点光源与车灯照亮地面
+    this._renderPlayerLights(ctx, atm);
+
+    for (const e of this.enemies) if (e.alive) e.render(ctx, assets, frame);
+    for (const pl of this.players) if (pl.alive) pl.render(ctx, assets, frame);
     for (const b of this.bullets) b.render(ctx, assets);
     for (const ex of this.explosions) ex.render(ctx, assets);
-    this.particles.render(ctx);
-    this.tilemap.renderGrass(ctx, assets, this.game.engine.frame);
 
+    // 加色自发光辉光 + 粒子 + 高草丛遮挡
+    this._renderEmissiveGlow(ctx, atm, frame);
+    this.particles.render(ctx);
+    this.tilemap.renderGrass(ctx, assets, frame);
+
+    // 氛围后处理（不随震屏微移，稳住光束与暗角边界）
+    ctx.translate(-off.x, -off.y);
+    this._renderAtmosphereOverlay(ctx, atm, frame);
     ctx.restore();
 
     // 冻结 / 铁锹剩余时间条（战场顶缘）
@@ -568,7 +730,7 @@ export class World {
       ctx.fillRect(FIELD_X, FIELD_Y - 2, FIELD_SIZE * this.freezeTimer / FREEZE_TIME, 1);
     }
     if (this.shovelTimer > 0) {
-      ctx.fillStyle = this.shovelTimer < SHOVEL_BLINK_TIME && (this.game.engine.frame >> 3) % 2 ? '#f04838' : '#c0c0c0';
+      ctx.fillStyle = this.shovelTimer < SHOVEL_BLINK_TIME && (frame >> 3) % 2 ? '#f04838' : '#c0c0c0';
       ctx.fillRect(FIELD_X, FIELD_Y - 4, FIELD_SIZE * this.shovelTimer / SHOVEL_TIME, 1);
     }
   }

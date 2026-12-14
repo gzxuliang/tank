@@ -102,9 +102,12 @@ export class Tank {
 
   paletteName() { return 'basic'; } // 子类覆盖
 
-  // 按实际尺寸贴图（巨型坦克放大绘制）
+  // 按实际尺寸贴图（关闭平滑保持高精像素锐利，巨型坦克等比放大）
   _blitSelf(ctx, img, px, py) {
+    const prev = ctx.imageSmoothingEnabled;
+    ctx.imageSmoothingEnabled = false;
     ctx.drawImage(img, px, py, this.w, this.h);
+    ctx.imageSmoothingEnabled = prev;
   }
 
   render(ctx, assets, frame) {

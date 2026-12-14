@@ -1,6 +1,7 @@
 // 地形系统：26×26 小格地图、砖墙整格破坏、分层渲染（地面层 / 草丛遮挡层）
 // 静态层走离屏缓存：只有地形变化才重绘，避免每帧 676 次贴图
 import { T, TILE, MAP_W, MAP_H, FIELD_X, FIELD_Y, FIELD_SIZE, BASE_TX, BASE_TY } from '../core/const.js';
+import { getAtmosphere } from '../core/atmosphere.js';
 import { blit, createLayer } from '../core/assets.js';
 
 // 基地周围保护墙的小格坐标（加厚拱门形：顶行 6 格宽，左右侧壁 2 格厚）
@@ -26,6 +27,8 @@ export class TileMap {
     this._dirty = true;      // 地面层需重绘
     this._dirtyGrass = true; // 草丛层需重绘
     this._grassFrame = -1;   // 草丛缓存对应的摆动帧
+    this._atmosphereId = null; // 地面投影缓存对应的光影氛围 ID
+    this._cachedAssets = null; // 缓存绑定的资源包引用（切换美术风格时自动刷新）
   }
 
   idx(tx, ty) { return ty * MAP_W + tx; }
@@ -193,10 +196,37 @@ export class TileMap {
     [this._grassCache, this._grctx] = createLayer(FIELD_SIZE, FIELD_SIZE);
   }
 
-  // 地面静态层：砖/钢/冰 + 基地（水面有两帧动画，走动态绘制）
-  _rebuildGround(assets) {
+  // 地面静态层：先铺冰面与右下偏移伪 3D 长投影，再叠砖墙/钢墙/基地（氛围切换时自动重建）
+  _rebuildGround(assets, atmosphere) {
+    const atm = atmosphere || getAtmosphere();
     const g = this._gctx;
     g.clearRect(0, 0, FIELD_SIZE, FIELD_SIZE);
+
+    // 1. 冰面贴地先铺
+    for (let ty = 0; ty < MAP_H; ty++) {
+      for (let tx = 0; tx < MAP_W; tx++) {
+        if (this.cells[this.idx(tx, ty)] === T.ICE) {
+          blit(g, assets.ice, tx * TILE, ty * TILE);
+        }
+      }
+    }
+
+    // 2. 砖墙 / 钢墙 / 基地伪 3D 右下偏移长投影（全铺完再画实体，不遮邻格顶面）
+    g.fillStyle = atm.shadow;
+    for (let ty = 0; ty < MAP_H; ty++) {
+      for (let tx = 0; tx < MAP_W; tx++) {
+        const i = this.idx(tx, ty);
+        const c = this.cells[i];
+        if ((c === T.BRICK && this.brickMask[i] !== 0) || c === T.STEEL) {
+          g.fillRect(tx * TILE + 2, ty * TILE + 2, TILE, TILE);
+        }
+      }
+    }
+    const b = this.baseRect();
+    const bx = b.x - FIELD_X, by = b.y - FIELD_Y;
+    g.fillRect(bx + 2, by + 2, b.w, b.h);
+
+    // 3. 实体砖墙 / 钢墙 / 基地
     for (let ty = 0; ty < MAP_H; ty++) {
       for (let tx = 0; tx < MAP_W; tx++) {
         const i = this.idx(tx, ty);
@@ -204,11 +234,9 @@ export class TileMap {
         const px = tx * TILE, py = ty * TILE;
         if (c === T.BRICK && this.brickMask[i] !== 0) blit(g, assets.brick, px, py);
         else if (c === T.STEEL) blit(g, assets.steel, px, py);
-        else if (c === T.ICE) blit(g, assets.ice, px, py);
       }
     }
-    const b = this.baseRect();
-    blit(g, this.baseAlive ? assets.base : assets.baseDead, b.x - FIELD_X, b.y - FIELD_Y);
+    blit(g, this.baseAlive ? assets.base : assets.baseDead, bx, by);
   }
 
   _rebuildGrass(assets, sway) {
@@ -223,27 +251,44 @@ export class TileMap {
     }
   }
 
-  renderGround(ctx, assets, frame) {
+  renderGround(ctx, assets, frame, atmosphere) {
+    const atm = atmosphere || getAtmosphere();
     this._ensureCaches();
-    if (this._dirty) {
-      this._rebuildGround(assets);
-      this._dirty = false;
+    if (this._cachedAssets !== assets) {
+      this._dirty = true;
+      this._dirtyGrass = true;
+      this._cachedAssets = assets;
     }
-    ctx.drawImage(this._groundCache, FIELD_X, FIELD_Y, FIELD_SIZE, FIELD_SIZE);
-    // 水面动态（两帧波动）
+    if (this._dirty || this._atmosphereId !== atm.id) {
+      this._rebuildGround(assets, atm);
+      this._dirty = false;
+      this._atmosphereId = atm.id;
+    }
+    // 水面先于墙体长投影绘制，使邻格砖/钢阴影自然落于水面边缘
     const waterFrame = (frame >> 5) & 1;
     for (let ty = 0; ty < MAP_H; ty++) {
       for (let tx = 0; tx < MAP_W; tx++) {
         if (this.cells[this.idx(tx, ty)] === T.WATER) {
-          blit(ctx, assets.water[waterFrame], FIELD_X + tx * TILE, FIELD_Y + ty * TILE);
+          const wx = FIELD_X + tx * TILE, wy = FIELD_Y + ty * TILE;
+          blit(ctx, assets.water[waterFrame], wx, wy);
+          if (atm.waterTint) {
+            ctx.fillStyle = atm.waterTint;
+            ctx.fillRect(wx, wy, TILE, TILE);
+          }
         }
       }
     }
+    ctx.drawImage(this._groundCache, FIELD_X, FIELD_Y, FIELD_SIZE, FIELD_SIZE);
   }
 
   // 草丛在坦克之上绘制，形成遮挡
   renderGrass(ctx, assets, frame) {
     this._ensureCaches();
+    if (this._cachedAssets !== assets) {
+      this._dirty = true;
+      this._dirtyGrass = true;
+      this._cachedAssets = assets;
+    }
     const sway = (frame >> 6) & 1;
     if (this._dirtyGrass || this._grassFrame !== sway) {
       this._rebuildGrass(assets, sway);

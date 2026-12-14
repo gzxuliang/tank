@@ -1,0 +1,532 @@
+/* 4 套全新游戏界面覆盖层样式（等比缩放 768×672 画板，无框架零 blur） */
+#ui-overlay {
+    position: absolute;
+    inset: 0;
+    overflow: hidden;
+    pointer-events: none;
+    display: none;
+    z-index: 4;
+}
+
+#ui-overlay.active {
+    display: block;
+    pointer-events: auto;
+}
+
+.ui-canvas-root {
+    width: 768px;
+    height: 672px;
+    transform-origin: top left;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    position: relative;
+    font-family: "Microsoft YaHei", "PingFang SC", system-ui, -apple-system, sans-serif;
+    user-select: none;
+    line-height: 1.35;
+}
+
+.ui-canvas-root * {
+    box-sizing: border-box;
+}
+
+.ui-center {
+    flex: 1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 24px;
+}
+
+.ui-pause-scrim {
+    flex: 1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: rgba(8, 10, 18, 0.56);
+    padding: 24px;
+}
+
+.ui-name-input {
+    width: 100%;
+    padding: 11px 14px;
+    font-size: 20px;
+    font-weight: 800;
+    text-align: center;
+    border-radius: 8px;
+    outline: none;
+    font-family: inherit;
+}
+
+.ui-toast-notice {
+    padding: 7px 12px;
+    border-radius: 6px;
+    font-size: 12px;
+    font-weight: 700;
+    text-align: center;
+}
+
+/* =========================================================================
+   方案 1：羊皮纸战地手账（亮暖纸艺 · 墨水排印 · 朱砂火漆红章）
+   ========================================================================= */
+.theme-parchment {
+    color: #2b1e16;
+    background: linear-gradient(125deg, rgba(246, 236, 214, 0.30) 0%, rgba(236, 219, 186, 0.14) 55%, rgba(44, 30, 18, 0.26) 100%);
+}
+
+.theme-parchment .p-sheet {
+    background:
+        radial-gradient(circle at 12% 14%, rgba(255, 252, 242, 0.78), transparent 55%),
+        radial-gradient(circle at 88% 85%, rgba(196, 162, 112, 0.26), transparent 50%),
+        repeating-linear-gradient(0deg, rgba(120, 86, 46, 0.04) 0 1px, transparent 1px 22px),
+        #f4e8ce;
+    border: 2px solid #8a643d;
+    box-shadow:
+        0 14px 36px rgba(24, 14, 6, 0.48),
+        inset 0 0 0 4px #f4e8ce,
+        inset 0 0 0 5.5px rgba(138, 100, 61, 0.42);
+    border-radius: 6px;
+}
+
+.theme-parchment .p-wax {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    background: radial-gradient(circle at 35% 30%, #dc5542, #9e271a);
+    color: #fdf0d5;
+    border: 2px solid #741b12;
+    box-shadow: 0 3px 0 #5b140d, 0 5px 12px rgba(90, 18, 12, 0.35);
+    border-radius: 999px;
+    font-weight: 800;
+    letter-spacing: 1px;
+}
+
+.theme-parchment .p-btn {
+    appearance: none;
+    cursor: pointer;
+    font-family: inherit;
+    background: rgba(255, 251, 240, 0.78);
+    color: #2b1e16;
+    border: 1.5px solid #bfa17a;
+    border-radius: 5px;
+    padding: 9px 14px;
+    text-align: left;
+    font-size: 14px;
+    font-weight: 700;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    transition: transform 0.12s ease, box-shadow 0.12s ease, border-color 0.12s ease;
+}
+
+.theme-parchment .p-btn:hover,
+.theme-parchment .p-btn.active {
+    background: #fffaf0;
+    border-color: #b63626;
+    box-shadow: 0 3px 0 #b63626;
+    transform: translateY(-1px);
+}
+
+.theme-parchment .p-btn.primary {
+    background: linear-gradient(180deg, #c94432, #a82e20);
+    color: #fff8ea;
+    border-color: #7c1f14;
+    box-shadow: 0 4px 0 #6e1a11;
+}
+
+.theme-parchment .p-btn.primary:hover,
+.theme-parchment .p-btn.primary.active {
+    filter: brightness(1.06);
+    border-color: #5c140c;
+    box-shadow: 0 4px 0 #5c140c;
+}
+
+.theme-parchment .p-pill {
+    display: inline-block;
+    padding: 3px 9px;
+    border-radius: 4px;
+    background: #e6d3ad;
+    color: #543b24;
+    font-size: 11px;
+    font-weight: 700;
+    border: 1px solid #c3a476;
+}
+
+.theme-parchment .p-slot {
+    width: 68px;
+    height: 82px;
+    border-radius: 6px;
+    background: #fffaf0;
+    border: 2px dashed #9d754a;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 38px;
+    font-weight: 900;
+    color: #b63626;
+    font-family: Consolas, monospace;
+    box-shadow: inset 0 2px 6px rgba(90, 60, 25, 0.12);
+}
+
+.theme-parchment .p-slot.focus {
+    border-style: solid;
+    border-color: #b63626;
+    background: #fffdf8;
+}
+
+.theme-parchment .ui-name-input {
+    background: #fffaf0;
+    color: #2b1e16;
+    border: 2px solid #8a643d;
+    caret-color: #b63626;
+}
+
+.theme-parchment .ui-name-input:focus {
+    border-color: #b63626;
+}
+
+.theme-parchment .ui-toast-notice {
+    background: rgba(182, 54, 38, 0.14);
+    border: 1px solid #b63626;
+    color: #8f2215;
+}
+
+/* =========================================================================
+   方案 2：任天堂 Switch 明快立体（奶油白卡片 + 3D 物理立体按压按钮）
+   ========================================================================= */
+.theme-nintendo {
+    color: #1d2433;
+    background: linear-gradient(180deg, rgba(255, 255, 255, 0.18) 0%, rgba(16, 28, 50, 0.24) 100%);
+}
+
+.theme-nintendo .n-card {
+    background: rgba(255, 255, 255, 0.95);
+    border: 3px solid #1e2738;
+    border-radius: 18px;
+    box-shadow: 0 8px 0 rgba(22, 30, 48, 0.30), 0 16px 32px rgba(0, 0, 0, 0.28);
+}
+
+.theme-nintendo .n-topbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 12px 18px;
+    background: rgba(255, 255, 255, 0.94);
+    border-bottom: 3px solid #1e2738;
+}
+
+.theme-nintendo .n-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 11px;
+    border-radius: 999px;
+    background: #eef2fa;
+    border: 2px solid #1e2738;
+    font-size: 12px;
+    font-weight: 800;
+    color: #1e2738;
+}
+
+.theme-nintendo .n-btn {
+    appearance: none;
+    cursor: pointer;
+    font-family: inherit;
+    border: 3px solid #1e2738;
+    border-radius: 14px;
+    background: #ffffff;
+    color: #1e2738;
+    font-weight: 800;
+    font-size: 15px;
+    padding: 11px 16px;
+    box-shadow: 0 5px 0 #1e2738;
+    transition: transform 0.08s ease, box-shadow 0.08s ease, background 0.1s ease;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+}
+
+.theme-nintendo .n-btn:hover,
+.theme-nintendo .n-btn.active {
+    background: #fff6d6;
+    transform: translateY(-1px);
+    box-shadow: 0 6px 0 #1e2738;
+}
+
+.theme-nintendo .n-btn:active {
+    transform: translateY(3px);
+    box-shadow: 0 2px 0 #1e2738;
+}
+
+.theme-nintendo .n-btn.red { background: #ef4438; color: #fff; }
+.theme-nintendo .n-btn.red:hover,
+.theme-nintendo .n-btn.red.active { background: #ff564a; }
+.theme-nintendo .n-btn.yellow { background: #ffc224; color: #1e2738; }
+.theme-nintendo .n-btn.yellow:hover,
+.theme-nintendo .n-btn.yellow.active { background: #ffd04a; }
+.theme-nintendo .n-btn.blue { background: #2684ff; color: #fff; }
+.theme-nintendo .n-btn.blue:hover,
+.theme-nintendo .n-btn.blue.active { background: #3f93ff; }
+.theme-nintendo .n-btn.green { background: #24b864; color: #fff; }
+.theme-nintendo .n-btn.green:hover,
+.theme-nintendo .n-btn.green.active { background: #2ec971; }
+
+.theme-nintendo .n-btn.active {
+    outline: 3px solid #2684ff;
+    outline-offset: 2px;
+}
+
+.theme-nintendo .n-slot {
+    width: 72px;
+    height: 84px;
+    border-radius: 14px;
+    background: #fff;
+    border: 3px solid #1e2738;
+    box-shadow: 0 5px 0 #1e2738;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 40px;
+    font-weight: 900;
+    color: #2684ff;
+    font-family: Consolas, monospace;
+}
+
+.theme-nintendo .n-slot.focus {
+    background: #fff9e2;
+    border-color: #2684ff;
+}
+
+.theme-nintendo .ui-name-input {
+    background: #f5f8ff;
+    color: #1e2738;
+    border: 3px solid #1e2738;
+    border-radius: 12px;
+    caret-color: #ef4438;
+}
+
+.theme-nintendo .ui-toast-notice {
+    background: #ffe9e6;
+    border: 2px solid #ef4438;
+    color: #b82218;
+    border-radius: 10px;
+}
+
+/* =========================================================================
+   方案 3：复古暖木牌匾手工风（星露谷 / 王国保卫战 铜钉木匾质感）
+   ========================================================================= */
+.theme-wood {
+    color: #362010;
+    background: radial-gradient(circle at 50% 45%, rgba(255, 222, 150, 0.10), rgba(20, 12, 6, 0.42));
+}
+
+.theme-wood .w-board {
+    background:
+        repeating-linear-gradient(90deg, rgba(84, 48, 20, 0.05) 0 18px, transparent 18px 36px),
+        linear-gradient(180deg, #f3e2bc 0%, #e5cb98 100%);
+    border: 6px solid #6e4120;
+    outline: 3px solid #2a170b;
+    border-radius: 8px;
+    box-shadow:
+        inset 0 0 0 3px #b8844c,
+        inset 0 4px 12px rgba(70, 38, 14, 0.22),
+        0 14px 32px rgba(0, 0, 0, 0.55);
+    position: relative;
+}
+
+.theme-wood .w-sign {
+    background: linear-gradient(180deg, #8b552c 0%, #683b1c 100%);
+    border: 3px solid #2b170b;
+    box-shadow: inset 0 2px 0 #b87b48, inset 0 -3px 0 #482712, 0 8px 18px rgba(0, 0, 0, 0.45);
+    border-radius: 8px;
+    color: #fff3cf;
+}
+
+.theme-wood .w-btn {
+    appearance: none;
+    cursor: pointer;
+    font-family: inherit;
+    background: linear-gradient(180deg, #d79c56 0%, #b57636 100%);
+    color: #2b1507;
+    font-weight: 800;
+    font-size: 15px;
+    border: 2.5px solid #351b0c;
+    border-radius: 6px;
+    box-shadow: inset 0 2px 0 #f4cb8a, inset 0 -2px 0 #824d1e, 0 4px 0 #351b0c;
+    padding: 10px 14px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    transition: transform 0.1s ease, background 0.1s ease;
+}
+
+.theme-wood .w-btn:hover,
+.theme-wood .w-btn.active {
+    background: linear-gradient(180deg, #f5c66c 0%, #da9636 100%);
+    transform: translateY(-1px);
+}
+
+.theme-wood .w-btn:active {
+    transform: translateY(2px);
+    box-shadow: inset 0 2px 0 #f4cb8a, 0 1px 0 #351b0c;
+}
+
+.theme-wood .w-btn.cta {
+    background: linear-gradient(180deg, #56a844 0%, #387a2c 100%);
+    color: #fffce8;
+    box-shadow: inset 0 2px 0 #94e078, inset 0 -2px 0 #23521b, 0 4px 0 #1f3d17;
+}
+
+.theme-wood .w-btn.cta:hover,
+.theme-wood .w-btn.cta.active {
+    background: linear-gradient(180deg, #64ba50 0%, #428c34 100%);
+}
+
+.theme-wood .w-slot {
+    width: 68px;
+    height: 80px;
+    border-radius: 6px;
+    background: #3d2413;
+    border: 3px solid #241308;
+    box-shadow: inset 0 3px 8px rgba(0, 0, 0, 0.55), 0 2px 0 #c69156;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 38px;
+    font-weight: 900;
+    color: #ffd870;
+    font-family: Consolas, monospace;
+}
+
+.theme-wood .w-slot.focus {
+    border-color: #ffd870;
+}
+
+.theme-wood .ui-name-input {
+    background: #fff8e4;
+    color: #362010;
+    border: 3px solid #6e4120;
+    caret-color: #a83820;
+}
+
+.theme-wood .ui-toast-notice {
+    background: rgba(168, 56, 32, 0.16);
+    border: 2px solid #9e2418;
+    color: #781910;
+}
+
+/* =========================================================================
+   方案 4：现代极简电影无框排版（全屏活体视野 · 瑞士排版 · 战术橙，零 blur）
+   ========================================================================= */
+.theme-cinema {
+    color: #f4f6fa;
+    background: linear-gradient(90deg, rgba(10, 12, 18, 0.84) 0%, rgba(10, 12, 18, 0.50) 48%, rgba(10, 12, 18, 0.12) 100%);
+}
+
+.theme-cinema .c-nav-item {
+    appearance: none;
+    background: transparent;
+    border: none;
+    color: rgba(244, 246, 250, 0.68);
+    cursor: pointer;
+    font-family: inherit;
+    text-align: left;
+    padding: 8px 0;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    font-size: 18px;
+    font-weight: 600;
+    letter-spacing: 1px;
+    transition: all 0.15s ease;
+}
+
+.theme-cinema .c-nav-item .c-bar {
+    width: 14px;
+    height: 2px;
+    background: rgba(255, 255, 255, 0.28);
+    transition: all 0.15s ease;
+}
+
+.theme-cinema .c-nav-item:hover,
+.theme-cinema .c-nav-item.active {
+    color: #ffffff;
+    font-size: 21px;
+}
+
+.theme-cinema .c-nav-item:hover .c-bar,
+.theme-cinema .c-nav-item.active .c-bar {
+    width: 34px;
+    background: #ff5c28;
+    height: 3px;
+}
+
+.theme-cinema .c-glass {
+    background: rgba(13, 16, 24, 0.88);
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    border-radius: 4px;
+    box-shadow: 0 20px 50px rgba(0, 0, 0, 0.55);
+}
+
+.theme-cinema .c-btn {
+    appearance: none;
+    cursor: pointer;
+    font-family: inherit;
+    background: transparent;
+    color: #f4f6fa;
+    border: 1px solid rgba(255, 255, 255, 0.28);
+    padding: 9px 18px;
+    font-size: 13px;
+    font-weight: 600;
+    letter-spacing: 1.5px;
+    transition: all 0.14s ease;
+}
+
+.theme-cinema .c-btn:hover,
+.theme-cinema .c-btn.active {
+    border-color: #ff5c28;
+    background: rgba(255, 92, 40, 0.14);
+}
+
+.theme-cinema .c-btn.accent {
+    background: #ff5c28;
+    border-color: #ff5c28;
+    color: #fff;
+}
+
+.theme-cinema .c-btn.accent:hover {
+    background: #ff7042;
+}
+
+.theme-cinema .c-slot {
+    width: 72px;
+    height: 86px;
+    background: rgba(255, 255, 255, 0.06);
+    border-bottom: 3px solid #ff5c28;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 44px;
+    font-weight: 800;
+    color: #fff;
+    font-family: Consolas, monospace;
+}
+
+.theme-cinema .c-slot.focus {
+    background: rgba(255, 92, 40, 0.14);
+}
+
+.theme-cinema .ui-name-input {
+    background: rgba(255, 255, 255, 0.06);
+    color: #ffffff;
+    border: 1px solid rgba(255, 255, 255, 0.28);
+    border-bottom: 3px solid #ff5c28;
+    border-radius: 3px;
+    caret-color: #ff5c28;
+}
+
+.theme-cinema .ui-toast-notice {
+    background: rgba(255, 92, 40, 0.16);
+    border: 1px solid #ff5c28;
+    color: #ff9c7a;
+}

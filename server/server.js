@@ -11,7 +11,9 @@ import { tankGameDefinition } from './games/tank-match.js';
 import { LeaderboardStore, createLeaderboardHandler } from './leaderboard.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const PORT = process.env.PORT || 8000;
+const HAS_EXPLICIT_PORT = process.env.PORT !== undefined && String(process.env.PORT).trim() !== '';
+const BASE_PORT = Number(process.env.PORT || 8000);
+const MAX_PORT_TRIES = 50;
 const MAX_CONN_PER_IP = Number(process.env.MAX_CONN_PER_IP || 20);
 const ROOM_IDLE_MS = Number(process.env.ROOM_IDLE_MINUTES || 30) * 60 * 1000;
 const HEARTBEAT_MS = 30 * 1000;
@@ -126,8 +128,35 @@ wss.on('close', () => {
   realtime.stop();
 });
 
-server.listen(PORT, '0.0.0.0', () => {
+// 处理端口占用：未显式指定 PORT 时自动顺延尝试下一个可用端口（最多 50 次）
+let listenPort = BASE_PORT;
+let listenAttempts = 0;
+
+wss.on('error', (err) => {
+  // WebSocketServer 会转发底层 HTTP server 的 EADDRINUSE，交由 server.on('error') 统一处理
+  if (err && err.code === 'EADDRINUSE' && !HAS_EXPLICIT_PORT && listenAttempts < MAX_PORT_TRIES) {
+    return;
+  }
+  console.error('WebSocket 服务器错误：', err);
+  process.exit(1);
+});
+
+server.on('error', (err) => {
+  if (err && err.code === 'EADDRINUSE' && !HAS_EXPLICIT_PORT && listenAttempts < MAX_PORT_TRIES) {
+    const prev = listenPort;
+    listenPort += 1;
+    listenAttempts += 1;
+    console.warn(`端口 ${prev} 已被占用，自动尝试端口 ${listenPort}...`);
+    server.listen(listenPort, '0.0.0.0');
+    return;
+  }
+  console.error(`监听端口 ${listenPort} 失败：`, err.message || err);
+  process.exit(1);
+});
+
+server.listen(listenPort, '0.0.0.0', () => {
+  const actualPort = server.address()?.port ?? listenPort;
   const proto = process.env.TLS_CERT ? 'https' : 'http';
-  console.log(`坦克大战服务器已启动：${proto}://localhost:${PORT}`);
+  console.log(`坦克大战服务器已启动：${proto}://localhost:${actualPort}`);
   console.log('服务器权威模拟已启用：60Hz 逻辑，30Hz 快照，断线可在 30 秒内恢复');
 });

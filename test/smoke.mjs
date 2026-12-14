@@ -103,6 +103,8 @@ console.log('— 场景流转 —');
 frames(10);
 check('未设置用户名时初始为设置场景', game.engine.scene.constructor.name === 'SettingsScene');
 check('设置场景要求先设置用户名', game.engine.scene.required === true);
+check('默认光影氛围为 dusk（暖色夕照）', game.atmosphere === 'dusk');
+check('默认界面风格为 parchment（羊皮纸手账）', game.uiTheme === 'parchment');
 // 模拟保存用户名（输入框在 Node 测试桩下不可用，直接走保存路径）
 game.engine.scene.save('测试玩家');
 frames(5);
@@ -680,6 +682,438 @@ console.log('— 联网快照同步 —');
   check('地形同步一致',
     mirrorWorld.tilemap.cells[5 * 26 + 5] === hostWorld.tilemap.cells[5 * 26 + 5] &&
     mirrorWorld.tilemap.brickMask[5 * 26 + 5] === hostWorld.tilemap.brickMask[5 * 26 + 5]);
+}
+
+// ---- HD-2D 光影氛围配置与多氛围渲染 ----
+console.log('— HD-2D 光影氛围 —');
+{
+  const { SettingsScene } = await import('../src/scenes/settings.js');
+  const { GameScene } = await import('../src/scenes/game.js');
+  const { TitleScene } = await import('../src/scenes/title.js');
+  const { ATMOSPHERE_IDS, DEFAULT_ATMOSPHERE, getAtmosphere } = await import('../src/core/atmosphere.js');
+  const { LS_ATMOSPHERE } = await import('../src/core/const.js');
+
+  // 1. 重置前置直接调用 World 留下的顿帧与光影状态，校验持久化与非法值拦截
+  game.engine.hitstop = 0;
+  game.setAtmosphere(DEFAULT_ATMOSPHERE);
+  check('默认光影配置名称为暖色夕照', getAtmosphere(game.atmosphere).name === '暖色夕照');
+  check('非法光影氛围 ID 被拒绝且不破坏当前配置',
+    game.setAtmosphere('invalid_mood') === false && game.atmosphere === 'dusk');
+  check('设置合法光影氛围并写入 localStorage',
+    game.setAtmosphere('night') === true &&
+    game.atmosphere === 'night' &&
+    localStorage.getItem(LS_ATMOSPHERE) === 'night');
+
+  // 2. 全局快捷键 T 轮换（编辑用户名时不触发）
+  game.setAtmosphere('dusk');
+  const visited = [game.atmosphere];
+  for (let i = 0; i < ATMOSPHERE_IDS.length; i++) {
+    key('KeyT'); key('KeyT', false);
+    visited.push(game.atmosphere);
+  }
+  check('T 键按顺序循环切换全部 4 套光影氛围并回到初始值',
+    visited.slice(0, 4).join(',') === 'dusk,dawn,night,crimson' && visited[4] === 'dusk');
+
+  // 3. 设置界面光影菜单切换与编辑态屏蔽 T 键
+  const ss = new SettingsScene(game);
+  game.engine.changeScene(ss);
+  frames(2);
+  check('非首次进入设置包含 5 项菜单（含界面风格、美术风格与光影氛围）',
+    !ss.required && ss.items.length === 5 &&
+    ss.items[1].includes('界面风格') && ss.items[2].includes('美术风格') &&
+    ss.items[3].includes('光影氛围') && ss.items[4] === '返回');
+
+  ss.editing = true;
+  const atmBeforeEdit = game.atmosphere;
+  key('KeyT'); key('KeyT', false);
+  check('编辑用户名时 T 键不会误切换光影', game.atmosphere === atmBeforeEdit);
+  ss.editing = false;
+
+  // 选中第 4 项（索引 3：光影氛围），用左右方向键与 Enter 切换
+  key('ArrowDown'); key('ArrowDown', false); frames(2);
+  key('ArrowDown'); key('ArrowDown', false); frames(2);
+  key('ArrowDown'); key('ArrowDown', false); frames(2);
+  check('设置页选中光影氛围项', ss.menuIndex === 3);
+  key('ArrowRight'); key('ArrowRight', false);
+  frames(2);
+  check('设置页右键切换光影并持久化',
+    game.atmosphere === 'dawn' && localStorage.getItem(LS_ATMOSPHERE) === 'dawn');
+  key('ArrowLeft'); key('ArrowLeft', false);
+  frames(2);
+  check('设置页左键回退光影并持久化',
+    game.atmosphere === 'dusk' && localStorage.getItem(LS_ATMOSPHERE) === 'dusk');
+  key('Enter'); key('Enter', false);
+  frames(2);
+  check('设置页确认键可顺次切换光影', game.atmosphere === 'dawn');
+
+  // 4. 4 种光影氛围下多帧战斗渲染无异常，且绝不启用 blur() 移轴滤镜
+  const gs = new GameScene(game, 0, 0);
+  game.mode = '2p';
+  game.engine.changeScene(gs);
+  frames(2);
+  let renderErr = null;
+  let usedBlurFilter = false;
+  const origBctx = game.engine.bctx;
+  const filterTrapCtx = new Proxy(origBctx, {
+    set(t, k, v) {
+      if (k === 'filter' && typeof v === 'string' && v.includes('blur')) usedBlurFilter = true;
+      t[k] = v;
+      return true;
+    },
+  });
+  game.engine.bctx = filterTrapCtx;
+  try {
+    for (const id of ATMOSPHERE_IDS) {
+      game.setAtmosphere(id);
+      gs.world.spawnBullet(gs.world.players[0]);
+      gs.world._dropPowerup();
+      frames(8);
+      check(`光影氛围 ${id} 触发地面投影缓存更新与提示浮层`,
+        gs.world.tilemap._atmosphereId === id && gs.atmToastTimer > 0);
+    }
+  } catch (e) {
+    renderErr = e;
+  } finally {
+    game.engine.bctx = origBctx;
+  }
+  check('4 种光影氛围多帧战斗渲染（含双人/子弹/道具/特效）无异常', !renderErr);
+  if (renderErr) console.error(renderErr);
+  check('战斗渲染未启用任何 blur() 移轴景深滤镜', !usedBlurFilter);
+
+  // 恢复默认氛围并切回标题场景
+  game.setAtmosphere(DEFAULT_ATMOSPHERE);
+  game.mode = '1p';
+  game.engine.changeScene(new TitleScene(game));
+  frames(2);
+}
+
+// ---- 全场景 HD-2D 视觉统一冒烟（4 套光影氛围 + 全状态 + 零 blur）----
+console.log('— 全场景 HD-2D 统一渲染 —');
+{
+  const { TitleScene } = await import('../src/scenes/title.js');
+  const { SettingsScene } = await import('../src/scenes/settings.js');
+  const { LobbyScene } = await import('../src/scenes/lobby.js');
+  const { RankScene } = await import('../src/scenes/rank.js');
+  const { IntroScene } = await import('../src/scenes/intro.js');
+  const { TallyScene } = await import('../src/scenes/tally.js');
+  const { GameOverScene } = await import('../src/scenes/gameover.js');
+  const { GameScene } = await import('../src/scenes/game.js');
+  const { ATMOSPHERE_IDS, DEFAULT_ATMOSPHERE } = await import('../src/core/atmosphere.js');
+
+  let blurUsed = false;
+  const makeTrapCtx = () => {
+    const base = ctx2dStub();
+    return new Proxy(base, {
+      set(t, k, v) {
+        if (k === 'filter' && typeof v === 'string' && v.includes('blur')) blurUsed = true;
+        t[k] = v;
+        return true;
+      },
+    });
+  };
+  const rctx = makeTrapCtx();
+  const dctx = makeTrapCtx();
+
+  let sceneErr = null;
+  try {
+    for (const id of ATMOSPHERE_IDS) {
+      game.setAtmosphere(id);
+
+      // 1. TitleScene
+      const ts = new TitleScene(game);
+      ts.t = 32;
+      ts.render(rctx); ts.renderText(dctx);
+
+      // 2. SettingsScene（非首次）
+      const ss = new SettingsScene(game);
+      ss.t = 32;
+      ss.render(rctx); ss.renderText(dctx);
+
+      // 3. LobbyScene（menu / join-input / wait / joining）
+      const ls = new LobbyScene(game);
+      ls.t = 20;
+      ls.phase = 'menu'; ls.render(rctx); ls.renderText(dctx);
+      ls.phase = 'join-input'; ls.code = '12'; ls.render(rctx); ls.renderText(dctx);
+      ls.phase = 'wait'; ls.roomCode = '4829'; ls.render(rctx); ls.renderText(dctx);
+      ls.phase = 'joining'; ls.render(rctx); ls.renderText(dctx);
+
+      // 4. RankScene（loading / ok / error）
+      const rs = new RankScene(game);
+      rs.t = 32;
+      rs.status = 'loading'; rs.render(rctx); rs.renderText(dctx);
+      rs.status = 'error'; rs.render(rctx); rs.renderText(dctx);
+      rs.status = 'ok';
+      rs.list = [
+        { name: '测试玩家', score: 12000, stage: 10, cleared: true },
+        { name: '友军二号', score: 8500, stage: 6, cleared: false },
+        { name: '路人甲', score: 4200, stage: 3, cleared: false },
+        { name: '第四名', score: 1500, stage: 1, cleared: false },
+      ];
+      rs.render(rctx); rs.renderText(dctx);
+
+      // 5. IntroScene
+      const is = new IntroScene(game, 2);
+      is.t = 12; is.render(rctx); is.renderText(dctx);
+      is.t = 40; is.render(rctx); is.renderText(dctx);
+
+      // 6. TallyScene（单人与双人）
+      const tal1 = new TallyScene(game, 9, { basic: 4, fast: 3, power: 2, armor: 1 });
+      tal1.done = true; tal1.shown = [4, 3, 2, 1]; tal1.t = 32;
+      tal1.render(rctx); tal1.renderText(dctx);
+      const tal2 = new TallyScene(game, 1, [
+        { basic: 2, fast: 1, power: 1, armor: 0 },
+        { basic: 1, fast: 2, power: 0, armor: 1 },
+      ]);
+      tal2.done = true; tal2.shown = [3, 3, 1, 1]; tal2.t = 32;
+      tal2.render(rctx); tal2.renderText(dctx);
+
+      // 7. GameOverScene（基地被毁 & 坦克全灭）
+      const go1 = new GameOverScene(game, 3, 'base');
+      go1.t = 80; go1.newRecord = true; go1.render(rctx); go1.renderText(dctx);
+      const go2 = new GameOverScene(game, 3, 'tank');
+      go2.t = 80; go2.render(rctx); go2.renderText(dctx);
+
+      // 8. GameScene（幕帘开启中 + 暂停卡片）
+      const gs = new GameScene(game, 0, 10);
+      gs.enter();
+      gs.paused = true;
+      gs.render(rctx); gs.renderText(dctx);
+    }
+  } catch (e) {
+    sceneErr = e;
+  }
+
+  check('全部 8 个场景在 4 套光影氛围下 render/renderText 均无异常', !sceneErr);
+  if (sceneErr) console.error(sceneErr);
+  check('全场景渲染未启用任何 blur() 移轴景深滤镜', !blurUsed);
+
+  game.setAtmosphere(DEFAULT_ATMOSPHERE);
+  game.engine.changeScene(new TitleScene(game));
+  frames(2);
+}
+
+// ---- 4 套高精游戏元素美术风格 ----
+console.log('— 4 套高精美术风格 —');
+{
+  const { SettingsScene } = await import('../src/scenes/settings.js');
+  const { GameScene } = await import('../src/scenes/game.js');
+  const { TitleScene } = await import('../src/scenes/title.js');
+  const {
+    ART_STYLE_IDS, DEFAULT_ART_STYLE, getArtStyle, buildAssets,
+  } = await import('../src/core/assets.js');
+  const { ATMOSPHERE_IDS, DEFAULT_ATMOSPHERE } = await import('../src/core/atmosphere.js');
+  const { LS_ART_STYLE } = await import('../src/core/const.js');
+
+  // 1. 默认风格、缓存与高精像素尺寸契约（内部高精网格 + 逻辑碰撞尺寸不变）
+  game.engine.hitstop = 0;
+  game.setArtStyle(DEFAULT_ART_STYLE);
+  check('默认美术风格为 military（军工精像素）',
+    game.artStyle === DEFAULT_ART_STYLE && getArtStyle(game.artStyle).name === '军工精像素');
+  check('非法美术风格 ID 被拒绝且不破坏当前配置',
+    game.setArtStyle('invalid_art') === false && game.artStyle === 'military');
+  check('同风格 buildAssets 命中缓存对象',
+    buildAssets('steampunk') === buildAssets('steampunk') &&
+    buildAssets('steampunk') !== buildAssets('military'));
+
+  const spAssets = buildAssets('steampunk');
+  check('高精像素网格与逻辑尺寸契约一致（坦克32×32/地形16×16/道具24×24/导弹24×24）',
+    spAssets.tanks.player0[0][0].width === 32 && spAssets.tanks.player0[0][0]._lw === 16 &&
+    spAssets.brick.width === 16 && spAssets.brick._lw === 8 &&
+    spAssets.base.width === 32 && spAssets.base._lw === 16 &&
+    spAssets.powerups.mushroom.width === 24 && spAssets.powerups.mushroom._lw === 16 &&
+    spAssets.missile[0].width === 24 && spAssets.missile[0]._lw === 12);
+
+  // 2. game.cycleArtStyle 持久化
+  const visitedStyles = [game.artStyle];
+  for (let i = 0; i < ART_STYLE_IDS.length; i++) {
+    game.cycleArtStyle(1);
+    visitedStyles.push(game.artStyle);
+  }
+  check('cycleArtStyle 按顺序轮换全部 4 套风格并回到初始值',
+    visitedStyles.slice(0, 4).join(',') === 'military,steampunk,tactics,mecha' &&
+    visitedStyles[4] === 'military' &&
+    localStorage.getItem(LS_ART_STYLE) === 'military');
+
+  // 3. 设置页「美术风格」左右/确认键切换与持久化
+  const ss = new SettingsScene(game);
+  game.engine.changeScene(ss);
+  frames(2);
+  key('ArrowDown'); key('ArrowDown', false); frames(2);
+  key('ArrowDown'); key('ArrowDown', false); frames(2);
+  check('设置页选中美术风格项', ss.menuIndex === 2);
+  key('ArrowRight'); key('ArrowRight', false); frames(2);
+  check('设置页右键切换美术风格并持久化',
+    game.artStyle === 'steampunk' && localStorage.getItem(LS_ART_STYLE) === 'steampunk');
+  key('ArrowLeft'); key('ArrowLeft', false); frames(2);
+  check('设置页左键回退美术风格并持久化',
+    game.artStyle === 'military' && localStorage.getItem(LS_ART_STYLE) === 'military');
+  key('Enter'); key('Enter', false); frames(2);
+  check('设置页确认键顺次切换美术风格', game.artStyle === 'steampunk');
+
+  // 4. TileMap 随美术风格切换自动刷新 + 4 风格 × 4 氛围战斗全渲染无异常且零 blur
+  const gs = new GameScene(game, 0, 0);
+  game.mode = '2p';
+  game.engine.changeScene(gs);
+  frames(2);
+  let comboErr = null;
+  let comboBlur = false;
+  const origBctx = game.engine.bctx;
+  game.engine.bctx = new Proxy(origBctx, {
+    set(t, k, v) {
+      if (k === 'filter' && typeof v === 'string' && v.includes('blur')) comboBlur = true;
+      t[k] = v;
+      return true;
+    },
+  });
+  try {
+    gs.world.players[0].becomeGiant(gs.world);
+    gs.world.spawnBullet(gs.world.players[0]);
+    for (const styleId of ART_STYLE_IDS) {
+      game.setArtStyle(styleId);
+      for (const atmId of ATMOSPHERE_IDS) {
+        game.setAtmosphere(atmId);
+        frames(3);
+      }
+      check(`TileMap 随美术风格 ${styleId} 自动切换缓存引用`,
+        gs.world.tilemap._cachedAssets === game.assets);
+    }
+  } catch (e) {
+    comboErr = e;
+  } finally {
+    game.engine.bctx = origBctx;
+  }
+  check('4 套美术风格 × 4 套光影氛围共 16 种组合战斗渲染无异常', !comboErr);
+  if (comboErr) console.error(comboErr);
+  check('16 种风格组合渲染未启用任何 blur() 移轴滤镜', !comboBlur);
+
+  game.setArtStyle(DEFAULT_ART_STYLE);
+  game.setAtmosphere(DEFAULT_ATMOSPHERE);
+  game.mode = '1p';
+  game.engine.changeScene(new TitleScene(game));
+  frames(2);
+}
+
+// ---- 4 套全新界面风格（UI Overlay）与 64 种搭配冒烟 ----
+console.log('— 4 套界面风格（UI Overlay）—');
+{
+  const { TitleScene } = await import('../src/scenes/title.js');
+  const { SettingsScene } = await import('../src/scenes/settings.js');
+  const { LobbyScene } = await import('../src/scenes/lobby.js');
+  const { RankScene } = await import('../src/scenes/rank.js');
+  const { IntroScene } = await import('../src/scenes/intro.js');
+  const { TallyScene } = await import('../src/scenes/tally.js');
+  const { GameOverScene } = await import('../src/scenes/gameover.js');
+  const { GameScene } = await import('../src/scenes/game.js');
+  const {
+    DEFAULT_UI_THEME, UI_THEME_IDS, getUiTheme, getUiThemeTokens,
+  } = await import('../src/core/ui-theme.js');
+  const { LS_UI_THEME } = await import('../src/core/const.js');
+
+  game.engine.hitstop = 0;
+  game.setUiTheme(DEFAULT_UI_THEME);
+
+  // 1. 注册表、默认主题、非法值拦截与持久化
+  check('默认界面风格名与注册表契约一致（羊皮纸手账）',
+    game.uiTheme === DEFAULT_UI_THEME && getUiTheme(game.uiTheme).name === '羊皮纸手账');
+  check('注册全部 4 套全新界面风格且语义 Token 完整',
+    UI_THEME_IDS.join(',') === 'parchment,nintendo,wood,cinema' &&
+    UI_THEME_IDS.every((id) => {
+      const tk = getUiThemeTokens(id);
+      return !!(tk.card && tk.btn && tk.cta && tk.slot && tk.accent);
+    }));
+  check('非法界面风格 ID 被拒绝且不破坏当前配置',
+    game.setUiTheme('legacy_dark') === false && game.uiTheme === 'parchment');
+  check('setUiTheme 可切换合法主题并写入 localStorage',
+    game.setUiTheme('cinema') === true &&
+    game.uiTheme === 'cinema' &&
+    localStorage.getItem(LS_UI_THEME) === 'cinema');
+
+  // 2. cycleUiTheme 轮换
+  game.setUiTheme(DEFAULT_UI_THEME);
+  const visitedUi = [game.uiTheme];
+  for (let i = 0; i < UI_THEME_IDS.length; i++) {
+    game.cycleUiTheme(1);
+    visitedUi.push(game.uiTheme);
+  }
+  check('cycleUiTheme 按顺序轮换 4 套界面风格并回到初始值',
+    visitedUi.slice(0, 4).join(',') === 'parchment,nintendo,wood,cinema' &&
+    visitedUi[4] === 'parchment' &&
+    localStorage.getItem(LS_UI_THEME) === 'parchment');
+
+  // 3. 设置页第 2 项（索引 1：界面风格）左右/确认键切换与持久化
+  const ss = new SettingsScene(game);
+  game.engine.changeScene(ss);
+  frames(2);
+  key('ArrowDown'); key('ArrowDown', false); frames(2);
+  check('设置页选中界面风格项', ss.menuIndex === 1);
+  key('ArrowRight'); key('ArrowRight', false); frames(2);
+  check('设置页右键切换界面风格并持久化',
+    game.uiTheme === 'nintendo' && localStorage.getItem(LS_UI_THEME) === 'nintendo');
+  key('ArrowLeft'); key('ArrowLeft', false); frames(2);
+  check('设置页左键回退界面风格并持久化',
+    game.uiTheme === 'parchment' && localStorage.getItem(LS_UI_THEME) === 'parchment');
+  key('Enter'); key('Enter', false); frames(2);
+  check('设置页确认键顺次切换界面风格', game.uiTheme === 'nintendo');
+
+  // 4. Node stub 下 UiOverlay 安全降级与全界面 4 主题轮巡无报错、零 blur
+  check('Node 测试桩下 UiOverlay 自动安全降级且调用不报错', (() => {
+    try {
+      game.uiOverlay.show('parchment', 'test', '<div>hi</div>');
+      game.uiOverlay.updateText('[data-x]', 'ok');
+      game.uiOverlay.hide();
+      return game.uiOverlay.enabled === false && game.uiOverlay.isActive === false;
+    } catch {
+      return false;
+    }
+  })());
+
+  let uiSceneErr = null;
+  let uiBlur = false;
+  const makeTrap = () => new Proxy(ctx2dStub(), {
+    set(t, k, v) {
+      if (k === 'filter' && typeof v === 'string' && v.includes('blur')) uiBlur = true;
+      t[k] = v;
+      return true;
+    },
+  });
+  const rctx = makeTrap();
+  const dctx = makeTrap();
+  try {
+    for (const themeId of UI_THEME_IDS) {
+      game.setUiTheme(themeId);
+      const scenes = [
+        new TitleScene(game),
+        new SettingsScene(game),
+        new LobbyScene(game),
+        new RankScene(game),
+        new IntroScene(game, 0),
+        new TallyScene(game, 0, [{ basic: 2, fast: 1, power: 0, armor: 0 }]),
+        new GameOverScene(game, 0, 'base'),
+      ];
+      for (const sc of scenes) {
+        sc.enter?.();
+        sc.t = 40;
+        sc.render(rctx);
+        sc.renderText(dctx);
+        sc.exit?.();
+      }
+      const gsPaused = new GameScene(game, 0, 0);
+      gsPaused.enter();
+      gsPaused.paused = true;
+      gsPaused.render(rctx);
+      gsPaused.renderText(dctx);
+      gsPaused.exit();
+    }
+  } catch (e) {
+    uiSceneErr = e;
+  }
+  check('4 套界面风格轮巡全部非战斗与暂停场景渲染/退出无异常', !uiSceneErr);
+  if (uiSceneErr) console.error(uiSceneErr);
+  check('界面风格切换与活体背景渲染零 blur() 滤镜', !uiBlur);
+
+  game.setUiTheme(DEFAULT_UI_THEME);
+  game.engine.changeScene(new TitleScene(game));
+  frames(2);
 }
 
 console.log(`\n结果：${pass} 通过，${fail} 失败`);

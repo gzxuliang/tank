@@ -26,6 +26,22 @@ export class Explosion {
       blit(ctx, assets.explSmall[f], FIELD_X + this.x - 6, FIELD_Y + this.y - 6);
     }
   }
+
+  // HD-2D 爆炸加色火光辉光（在 globalCompositeOperation='lighter' 下调用，无 blur）
+  renderGlow(ctx) {
+    const total = this.big ? 20 : 12;
+    const p = Math.min(1, this.frame / total);
+    const alpha = Math.max(0, 1 - p);
+    const r = (this.big ? 28 : 14) * (0.45 + p * 0.85);
+    const cx = FIELD_X + this.x;
+    const cy = FIELD_Y + this.y;
+    const gr = ctx.createRadialGradient(cx, cy, 0, cx, cy, r);
+    gr.addColorStop(0, `rgba(255, 250, 212, ${(alpha * 0.72).toFixed(2)})`);
+    gr.addColorStop(0.42, `rgba(255, 160, 52, ${(alpha * 0.55).toFixed(2)})`);
+    gr.addColorStop(1, 'rgba(255, 55, 10, 0)');
+    ctx.fillStyle = gr;
+    ctx.fillRect(cx - r, cy - r, r * 2, r * 2);
+  }
 }
 
 // 屏幕震动：返回每帧渲染偏移
