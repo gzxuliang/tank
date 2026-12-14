@@ -19,8 +19,8 @@ npm start          # 启动服务器：node server/server.js
 npm test           # 运行冒烟测试：node test/smoke.mjs
 ```
 
-- 启动后浏览器打开 <http://localhost:8000>；Windows 下可运行 `powershell -ExecutionPolicy Bypass -File start-game.ps1`（自动打开浏览器并启动服务器）。
-- 端口由 `PORT` 环境变量控制，默认 8000，监听 `0.0.0.0`（局域网可直接访问）。
+- 启动后浏览器打开 <http://localhost:8000>；Windows 下可运行 `powershell -ExecutionPolicy Bypass -File start-game.ps1`（自动探测可用端口、启动服务器并打开浏览器；默认从 `8000` 顺延避让冲突，也可传 `-Port`）。
+- 端口由 `PORT` 环境变量控制，默认 8000，监听 `0.0.0.0`（局域网可直接访问）；未显式传入 `PORT` 时 `server.js` 遇 `EADDRINUSE` 会自动顺延最多 50 个端口，显式指定 `PORT` 时仍严格报错以保障容器与测试契约。
 - 没有打包/转译/ lint 配置：改完源码刷新浏览器即可。
 
 ## 架构与模块划分
@@ -83,15 +83,16 @@ test/
 
 - `npm test` 依次运行 `test/smoke.mjs` 与 `test/net-v2.mjs`，Node 直接驱动真实玩法和联机逻辑。
 - 覆盖：场景流转、关卡连通性、移动/射击、地形与道具、本地双人、阵亡坦克隐藏、转向防重叠、快照同步、通用对局运行时、250ms 往返延迟与 60ms 抖动、移动不倒退、开火精确一次、同房间重开、跨关/重开后输入与开火序号延续、阶段间隙队列清空防漂移、30 秒恢复/超时单人继续，以及真实 `server/server.js` 协议与 64KB 上限。
-- 当前基线：**128 通过，0 失败**。提交改动前必须运行 `npm test` 保持全绿；新增玩法或协议规则时按现有 `check(name, cond)` 模式补用例。
+- 当前基线：**225 通过，0 失败**（`smoke.mjs` 167 + `net-v2.mjs` 58）。提交改动前必须运行 `npm test` 保持全绿；新增玩法或协议规则时按现有 `check(name, cond)` 模式补用例。
 - 测试里有多处针对历史 bug 的回归注释（如关卡封死出怪点、第 6 关河流孤岛）——修改关卡数据或地形逻辑时特别留意。
 
 ## 部署
 
-- **本机打包 → 服务器运行（推荐，Windows）**：`deploy.ps1` 本机构建镜像、`docker save` 压缩上传、服务器 `docker load` 后启动容器；服务器不构建、不拉取任何外部依赖（科学上网只需开发机）。脚本交互式选择：可挑选之前缓存过的服务器（存于 `%APPDATA%\TankDeploy\servers.json`，不提交仓库）或录入新服务器；也可用参数跳过交互：`powershell -ExecutionPolicy Bypass -File deploy.ps1 -Server user@host -Port <port>`。容器以 `--restart unless-stopped` 运行。
-- **服务器直装**：根目录自带 `Dockerfile`（node:20-alpine + 生产依赖）：`docker build -t tank . && docker run -d -p 8000:8000 --restart unless-stopped tank`；也可直接 `npm install && npm start`（Node 18+）。同一进程托管静态文件、WebSocket 和权威对局。页面可用 `?server=ws://…` 指定独立服务器。
-- 详细公网部署步骤见 `README.md`「公网部署」。Cloudflare Worker 中继路径已移除，因为权威世界需要持续的 60Hz 进程。
-- 服务器环境变量：`PORT`、`TLS_CERT`/`TLS_KEY`（同时设置则启用 HTTPS/WSS）、`MAX_CONN_PER_IP`（默认 20）、`ROOM_IDLE_MINUTES`（默认 30）。Docker 下用 `-e PORT=8000` 形式传入。
+- **本机打包 → 服务器运行（推荐，Windows）**：`deploy.ps1` 本机构建镜像、`docker save` 压缩上传、服务器 `docker load` 后启动容器；服务器不构建、不拉取任何外部依赖（科学上网只需开发机）。脚本交互式选择：可挑选之前缓存过的服务器（存于 `%APPDATA%\TankDeploy\servers.json`，不提交仓库）或录入新服务器；也可用参数跳过交互：`powershell -ExecutionPolicy Bypass -File deploy.ps1 -Server user@host -Port <port>`。容器以 `--restart unless-stopped` 运行。重建容器前若需保留历史排行榜，须先备份并恢复 `/app/server/data/leaderboard.json`（或挂宿主机卷）。
+- **自定义域名 + HTTPS（Cloudflare Workers 透明网关 + 源站 Nginx）**：因权威世界需持续 60Hz Node 进程，不再使用 Durable Object 跑游戏逻辑；改为通过 `cloudflare/worker.js` 将自定义域名请求（静态页面、`/api/*` 与 `/ws` WebSocket）透明透传至源站 HTTPS Nginx 反代路径，再转发至 `tank` 容器。配置示例见 `cloudflare/wrangler.example.jsonc`；本地复制出的 `cloudflare/wrangler.jsonc` 已加入 `.gitignore`，严禁将真实 `account_id`、生产域名、IP 或凭据提交至仓库。
+- **服务器直装**：根目录自带 `Dockerfile`（node:20-alpine + 生产依赖）：`docker build -t tank . && docker run -d -p 8000:8000 --restart unless-stopped tank`；也可直接 `npm install && npm start`（Node 18+）。同一进程托管静态文件、排行榜 API、WebSocket 和权威对局。页面可用 `?server=ws://…` 指定独立服务器。
+- 详细公网部署步骤见 `README.md`「公网部署」。
+- 服务器环境变量：`PORT`、`LEADERBOARD_FILE`、`TLS_CERT`/`TLS_KEY`（同时设置则启用 HTTPS/WSS）、`MAX_CONN_PER_IP`（默认 20）、`ROOM_IDLE_MINUTES`（默认 30）。Docker 下用 `-e PORT=8000` 形式传入。
 - 最高分、关卡进度、界面风格、美术风格与光影氛围偏好存在浏览器 localStorage（键：`tank_hiscore`、`tank_unlock_stage`、`tank_username`、`tank_ui_theme`、`tank_art_style`、`tank_atmosphere`）。
 
 ## 安全注意事项

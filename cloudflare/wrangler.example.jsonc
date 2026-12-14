@@ -1,0 +1,21 @@
+// 复制本文件为 cloudflare/wrangler.jsonc（已被 .gitignore 忽略，不会提交到仓库）并填入真实配置。
+// 切勿将包含真实 account_id 或真实生产域名的 wrangler.jsonc 提交到 Git。
+{
+  "name": "tank-game",
+  "account_id": "<你的 Cloudflare Account ID>",
+  "main": "worker.js",
+  "compatibility_date": "2026-12-14",
+  "workers_dev": false,
+  "vars": {
+    "ORIGIN_BASE_URL": "https://origin.example.com/_tank-origin"
+  },
+  "routes": [
+    {
+      "pattern": "tank.game.example.com",
+      "custom_domain": true
+    }
+  ],
+  "observability": {
+    "enabled": true
+  }
+}

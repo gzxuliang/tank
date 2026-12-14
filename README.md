@@ -4,7 +4,7 @@
 
 ## 启动方式
 
-Windows 下直接运行（自动打开浏览器并启动服务器）：
+Windows 下直接运行（自动探测可用端口、启动服务器并打开浏览器；默认从 `8000` 起自动顺延避开端口冲突，也可用 `-Port 8100` 指定起始端口）：
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File start-game.ps1
@@ -17,7 +17,7 @@ npm install
 npm start
 ```
 
-然后浏览器打开 <http://localhost:8000>。
+然后浏览器打开终端打印的地址（默认 <http://localhost:8000>；未显式传入 `PORT` 环境变量且端口被占用时会自动顺延至首个空闲端口）。
 
 > 服务器只有一个 `ws` 依赖，同时托管静态页面并运行权威对局。
 > 局域网对战：好友浏览器直接打开 `http://<你的IP>:8000`。
@@ -52,15 +52,66 @@ powershell -ExecutionPolicy Bypass -File deploy.ps1 -Server root@1.2.3.4 -Port 9
 
 容器对外端口需在云服务器安全组放行对应 TCP 端口后外网可访问。
 
-> 服务器上手动构建同样可行：`git clone <本仓库> && docker build -t tank . && docker run -d --name tank -p 8000:8000 --restart unless-stopped tank`，但要求服务器能访问 npm/Docker Hub。
+> 服务器上手动构建同样可行：`git clone <本仓库> && docker build -t tank . && docker run -d --name tank -p 8000:8000 --restart unless-stopped tank`，但要求服务器能访问 npm/Docker Hub。如果服务器 Docker 的 BuildKit 与旧版 runc 存在兼容性问题，可在远端构建时加 `DOCKER_BUILDKIT=0`。
+>
+> **排行榜数据保留**：全服排行榜保存在容器内 `/app/server/data/leaderboard.json`。若使用 `deploy.ps1` 重建容器，建议重建前执行 `docker cp tank:/app/server/data/leaderboard.json /tmp/tank-leaderboard-backup.json` 备份，启动新容器后再 `docker cp` 恢复并 `docker restart tank`；或手动运行容器时挂载宿主机卷 `-v /data/tank:/app/server/data`。
 
-可用环境变量：`PORT`（端口，默认 8000）、`MAX_CONN_PER_IP`（每 IP 连接上限，默认 20）、`ROOM_IDLE_MINUTES`（空闲房间存活分钟数，默认 30）、`TLS_CERT`/`TLS_KEY`（HTTPS/WSS 证书）。Docker 下用 `-e PORT=8000` 形式传入。
+可用环境变量：`PORT`（端口，默认 8000；显式指定时严格绑定不自动顺延）、`MAX_CONN_PER_IP`（每 IP 连接上限，默认 20）、`ROOM_IDLE_MINUTES`（空闲房间存活分钟数，默认 30）、`LEADERBOARD_FILE`（排行榜 JSON 文件路径）、`TLS_CERT`/`TLS_KEY`（HTTPS/WSS 证书）。Docker 下用 `-e PORT=8000` 形式传入。
 
-### 方式二：域名 + HTTPS
+### 方式二：自定义域名 + HTTPS（推荐：Cloudflare Workers 网关 + 源站 Nginx）
 
-用域名访问且启用 HTTPS 时，WebSocket 会升级为 WSS。两种做法：
+因为联机需要 60Hz 持续运行的权威 Node 进程与全服排行榜持久化，推荐采用「**Cloudflare Workers Custom Domain 透明网关 → 源站 HTTPS Nginx → 源站 Docker 容器**」架构：
 
-- nginx 反代（配合 certbot 签证书），反代时带上 WebSocket 升级头：
+- Cloudflare 自动托管自定义域名 DNS 与免费边缘 HTTPS 证书，同时原生透传 WebSocket（`wss://`）；
+- 静态页面、`/api/leaderboard` 与 `/ws` 联机全部回源到同一 `tank` 容器，后续只需更新容器代码即可自动同步，无需双边维护。
+
+**步骤 1：源站 Nginx 增加反代路径（支持 WebSocket）**
+
+在源站已有 HTTPS（443 端口）的 Nginx 配置中追加独立反代块，指向本机容器映射端口（例如 `<容器宿主机端口>`）：
+
+```nginx
+location ^~ /_tank-origin/ {
+    proxy_pass http://127.0.0.1:<容器宿主机端口>/;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection $http_connection;
+    proxy_read_timeout 3600s;
+    proxy_send_timeout 3600s;
+}
+```
+
+执行 `nginx -t && nginx -s reload` 生效，并验证 `https://<源站域名>/_tank-origin/api/leaderboard` 返回 `200`。
+
+**步骤 2：部署 Cloudflare Workers 自定义域名网关**
+
+项目 `cloudflare/` 目录已提供脱敏网关源码（`worker.js`）与示例配置（`wrangler.example.jsonc`）：
+
+```bash
+cd cloudflare
+cp wrangler.example.jsonc wrangler.jsonc   # wrangler.jsonc 已在 .gitignore 中，不会提交仓库
+```
+
+编辑本地 `cloudflare/wrangler.jsonc`，填入你自己的：
+- `account_id`（Cloudflare 账户 ID）
+- `vars.ORIGIN_BASE_URL`（例如 `https://<源站域名>/_tank-origin`）
+- `routes[0].pattern`（对外访问的自定义域名，例如 `tank.game.example.com`）
+
+登录 Wrangler 后一键发布：
+
+```bash
+npx wrangler login
+npx wrangler deploy
+```
+
+> 首次绑定二级以上子域名时，Cloudflare 自动签发边缘证书通常需等待 1～3 分钟；生效后访问 `http://<自定义域名>/` 会自动 `301` 跳转至 `https://<自定义域名>/`，前端会自动通过同源 `wss://<自定义域名>/ws` 建立联机。
+
+**其他直接配置 HTTPS 的做法**：
+
+- 源站直连 nginx 反代（配合 certbot 签证书），反代时带上 WebSocket 升级头：
   `proxy_set_header Upgrade $http_upgrade; proxy_set_header Connection "upgrade";`
 - 或直接让 Node 加载证书：`TLS_CERT=/path/fullchain.pem TLS_KEY=/path/privkey.pem npm start`
 
@@ -153,9 +204,13 @@ src/
 ├── net/               # 联机：WebSocket 客户端/双端统一会话/快照同步
 └── fx/                # 特效：粒子/爆炸震动/飘字
 server/
-├── server.js          # Node 入口：静态托管 + WebSocket
+├── server.js          # Node 入口：静态托管 + 排行榜 API + WebSocket
+├── leaderboard.js     # 排行榜存储与 HTTP 接口
 ├── runtime/           # 可复用实时对局内核
 └── games/             # 游戏适配器（坦克规则）
+cloudflare/
+├── worker.js                  # Cloudflare Workers 透明域名网关（脱敏，从环境变量读源站）
+└── wrangler.example.jsonc     # Wrangler 自定义域名示例模板（本地 wrangler.jsonc 已忽略）
 test/
 ├── smoke.mjs          # 本地玩法与快照冒烟测试
 └── net-v2.mjs         # 延迟抖动、恢复连接和真实服务器测试

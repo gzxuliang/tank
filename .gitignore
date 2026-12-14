@@ -3,3 +3,4 @@ public
 .playwright-mcp
 .wrangler
 server/data/
+cloudflare/wrangler.jsonc
